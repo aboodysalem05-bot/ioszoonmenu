@@ -1,0 +1,60 @@
+name: build
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y make git curl perl clang libssl-dev unzip xz-utils ldid || true
+          if ! command -v ldid >/dev/null; then
+            url=$(curl -s https://api.github.com/repos/ProcursusTeam/ldid/releases/latest | grep -o 'https://[^"]*linux_x86_64' | head -n1)
+            [ -n "$url" ] && curl -L "$url" -o /usr/local/bin/ldid && chmod +x /usr/local/bin/ldid
+          fi
+      - name: theos
+        run: |
+          git clone --recursive --depth=1 https://github.com/theos/theos.git "$HOME/theos"
+          curl -L https://github.com/theos/sdks/archive/master.tar.gz -o /tmp/sdks.tgz
+          tar xzf /tmp/sdks.tgz -C /tmp
+          mkdir -p "$HOME/theos/sdks"
+          cp -r /tmp/sdks-master/*.sdk "$HOME/theos/sdks/"
+          echo "THEOS=$HOME/theos" >> $GITHUB_ENV
+      - name: build
+        run: make package THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1
+      - name: package framework
+        run: |
+          DYLIB=$(find .theos/obj -name 'ioszoonmenu.dylib' | head -1)
+          echo "dylib=$DYLIB"
+          mkdir -p out/GameAnalyticsKit.framework
+          cp "$DYLIB" out/GameAnalyticsKit.framework/GameAnalyticsKit
+          strip -x out/GameAnalyticsKit.framework/GameAnalyticsKit || true
+          cat > out/GameAnalyticsKit.framework/Info.plist << 'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>CFBundleIdentifier</key><string>com.pubgmobile.gameanalyticskit</string>
+              <key>CFBundleExecutable</key><string>GameAnalyticsKit</string>
+              <key>CFBundlePackageType</key><string>FMWK</string>
+              <key>CFBundleVersion</key><string>1.0.0</string>
+              <key>CFBundleShortVersionString</key><string>1.0.0</string>
+              <key>CFBundleName</key><string>GameAnalyticsKit</string>
+              <key>CFBundleDisplayName</key><string>GameAnalyticsKit</string>
+              <key>MinimumOSVersion</key><string>15.0</string>
+          </dict>
+          </plist>
+          EOF
+          ldid -S out/GameAnalyticsKit.framework/GameAnalyticsKit || true
+          ls -la out/GameAnalyticsKit.framework
+      - name: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ioszoonmenu-framework
+          include-hidden-files: true
+          if-no-files-found: error
+          path: out/GameAnalyticsKit.framework/**
