@@ -20,12 +20,15 @@ jobs:
           mkdir -p "$HOME/theos/sdks"
           cp -r /tmp/sdks-master/*.sdk "$HOME/theos/sdks/"
           echo "THEOS=$HOME/theos" >> $GITHUB_ENV
-          if [ ! -x "$HOME/theos/toolchain/linux/iphone/bin/clang" ]; then
-            TC_URL=$(curl -s https://api.github.com/repos/theos/toolchain/releases/latest | grep -oE 'https://[^"]+\.tar\.xz' | head -n1)
-            echo "toolchain: $TC_URL"
-            curl -L "$TC_URL" -o /tmp/tc.tar.xz
+                    if [ ! -x "$HOME/theos/toolchain/linux/iphone/bin/clang" ]; then
+            echo "=== available toolchain assets ==="
+            curl -s https://api.github.com/repos/theos/toolchain/releases/latest | grep -oE '"browser_download_url"[^,]+' || true
+            TC_URL=$(curl -s https://api.github.com/repos/theos/toolchain/releases/latest | grep -oE 'https://[^"]+' | grep -iE 'linux.*(tar|zip)' | head -n1)
+            echo "chosen: $TC_URL"
             mkdir -p "$HOME/theos/toolchain"
-            tar xJf /tmp/tc.tar.xz -C "$HOME/theos/toolchain"
+            curl -fL "$TC_URL" -o /tmp/tc.bin
+            ( tar xJf /tmp/tc.bin -C "$HOME/theos/toolchain" || tar xzf /tmp/tc.bin -C "$HOME/theos/toolchain" )
+            ls -la "$HOME/theos/toolchain"
           fi
           ls -la "$HOME/theos/toolchain/linux/iphone/bin/clang" || true
 
