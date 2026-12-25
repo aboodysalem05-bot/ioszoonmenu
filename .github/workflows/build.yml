@@ -20,6 +20,10 @@ jobs:
         run: |
           git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
           git -C "$HOME/theos" submodule update --init --recursive
+                    if [ ! -x "$HOME/theos/toolchain/linux/iphone/bin/clang" ]; then
+            rm -rf "$HOME/theos/toolchain"
+            git clone https://github.com/theos/toolchain.git "$HOME/theos/toolchain"
+          fi
           curl -L https://github.com/theos/sdks/archive/master.tar.gz -o /tmp/sdks.tgz
           tar xzf /tmp/sdks.tgz -C /tmp
           mkdir -p "$HOME/theos/sdks"
