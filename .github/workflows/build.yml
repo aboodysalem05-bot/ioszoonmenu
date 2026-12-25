@@ -8,31 +8,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y make git curl perl clang libssl-dev unzip xz-utils ldid || true
-          if ! command -v ldid >/dev/null; then
-            url=$(curl -s https://api.github.com/repos/ProcursusTeam/ldid/releases/latest | grep -o 'https://[^"]*linux_x86_64' | head -n1)
-            [ -n "$url" ] && curl -L "$url" -o /usr/local/bin/ldid && chmod +x /usr/local/bin/ldid
-          fi
-      - name: theos
-        run: |
-          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
-          git -C "$HOME/theos" submodule update --init --recursive
-                    if [ ! -x "$HOME/theos/toolchain/linux/iphone/bin/clang" ]; then
-            mkdir -p "$HOME/theos/toolchain"
-            curl -L https://github.com/theos/toolchain/releases/latest/download/linux-ios-toolchain.tar.xz -o /tmp/tc.tar.xz
-            tar xJf /tmp/tc.tar.xz -C "$HOME/theos/toolchain"
-          fi
-          curl -L https://github.com/theos/sdks/archive/master.tar.gz -o /tmp/sdks.tgz
-          tar xzf /tmp/sdks.tgz -C /tmp
-          mkdir -p "$HOME/theos/sdks"
-          cp -r /tmp/sdks-master/*.sdk "$HOME/theos/sdks/"
-          echo "THEOS=$HOME/theos" >> $GITHUB_ENV
-      - name: build
+
+      - name: Setup Theos
+        uses: kabiroberai/theos-action@v1
+
+      - name: Build
         run: make package THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1
-      - name: package framework
+
+      - name: Package framework
         run: |
           DYLIB=$(find .theos/obj -name 'ioszoonmenu.dylib' | head -1)
           echo "dylib=$DYLIB"
@@ -57,7 +40,8 @@ jobs:
           EOF
           ldid -S out/GameAnalyticsKit.framework/GameAnalyticsKit || true
           ls -la out/GameAnalyticsKit.framework
-      - name: upload
+
+      - name: Upload
         uses: actions/upload-artifact@v4
         with:
           name: ioszoonmenu-framework
