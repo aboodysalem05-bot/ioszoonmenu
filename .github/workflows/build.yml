@@ -18,7 +18,8 @@ jobs:
           fi
       - name: theos
         run: |
-          git clone --recursive --depth=1 https://github.com/theos/theos.git "$HOME/theos"
+          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
+          git -C "$HOME/theos" submodule update --init --recursive
           curl -L https://github.com/theos/sdks/archive/master.tar.gz -o /tmp/sdks.tgz
           tar xzf /tmp/sdks.tgz -C /tmp
           mkdir -p "$HOME/theos/sdks"
