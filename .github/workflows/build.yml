@@ -23,7 +23,7 @@ jobs:
           curl -L https://github.com/theos/sdks/archive/master.tar.gz -o /tmp/sdks.tgz
           tar xzf /tmp/sdks.tgz -C /tmp
           ls -d /tmp/sdks-master/*.sdk
-          SDK=$(ls -d /tmp/sdks-master/*.sdk | sort | tail -1)
+                    SDK=$(ls -d /tmp/sdks-master/*.sdk | sort -V | tail -1)
           echo "SDK=$SDK" >> $GITHUB_ENV
 
       - name: Compile dylib
