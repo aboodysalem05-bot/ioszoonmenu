@@ -12,7 +12,11 @@ jobs:
       - name: Install deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld ldid curl unzip xz-utils
+                  sudo apt-get install -y clang lld curl unzip xz-utils
+          if ! command -v ldid >/dev/null; then
+            url=$(curl -s https://api.github.com/repos/ProcursusTeam/ldid/releases/latest | grep -o 'https://[^"]*linux_x86_64' | head -n1)
+            [ -n "$url" ] && curl -L "$url" -o /usr/local/bin/ldid && chmod +x /usr/local/bin/ldid
+          fi
 
       - name: Get iOS SDK
         run: |
