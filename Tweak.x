@@ -5,8 +5,8 @@
 #import <sys/mman.h>
 #import <unistd.h>
 #import <string.h>
+#import <dlfcn.h>
 #include <CommonCrypto/CommonHMAC.h>
-#include "fishhook.h"
 
 static void tlog(NSString *s) {
     NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"ioszoonmenu.log"];
@@ -19,21 +19,29 @@ static void tlog(NSString *s) {
     [fh closeFile];
 }
 
-static const unsigned long long kOffGUObjectArray = 0x856B898ULL;
-static const unsigned long long kOffGNames        = 0x2CC2C98ULL;
-
-static uintptr_t shadow_base(void) {
+static uintptr_t find_base(const char *needle) {
     for (uint32_t i = 0; i < _dyld_image_count(); i++) {
         const char *n = _dyld_get_image_name(i);
-        if (n && strstr(n, "ShadowTrackerExtra")) return (uintptr_t)_dyld_get_image_header(i);
+        if (n && strstr(n, needle)) return (uintptr_t)_dyld_get_image_header(i);
     }
+    return 0;
+}
+
+static int patch32(uintptr_t addr, uint32_t new_insn) {
+    if (!addr) return -1;
+    uint32_t cur = *(volatile uint32_t *)addr;
+    if (cur == new_insn) return 0;
+    long ps = sysconf(_SC_PAGESIZE);
+    uintptr_t page = addr & ~(uintptr_t)(ps - 1);
+    if (mprotect((void *)page, ps, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return -2;
+    *(volatile uint32_t *)addr = new_insn;
+    __builtin___clear_cache((char *)addr, (char *)addr + 4);
+    mprotect((void *)page, ps, PROT_READ | PROT_EXEC);
     return 0;
 }
 
 static unsigned char g_realSig[32];
 static int g_sigReady = 0;
-static void (*orig_CCHmac)(CCHmacAlgorithm, const void *, size_t, const void *, size_t, void *);
-
 static void prepare_sig(void) {
     if (g_sigReady) return;
     const char *hex = "825ebcdfc043920c73a9f87a42a755e002801ade6d0e740b479824e15a7e5dba";
@@ -41,8 +49,11 @@ static void prepare_sig(void) {
     g_sigReady = 1;
 }
 
-static void repl_CCHmac(CCHmacAlgorithm algo, const void *key, size_t keyLen, const void *data, size_t dataLen, void *macOut) {
-    if (orig_CCHmac) orig_CCHmac(algo, key, keyLen, data, dataLen, macOut);
+static void *g_tramp = NULL;
+static void my_cchmac(CCHmacAlgorithm algo, const void *key, size_t keyLen, const void *data, size_t dataLen, void *macOut) {
+    if (g_tramp) {
+        ((void(*)(CCHmacAlgorithm,const void*,size_t,const void*,size_t,void*))g_tramp)(algo, key, keyLen, data, dataLen, macOut);
+    }
     @try {
         if (!g_sigReady) prepare_sig();
         const char *ds = (const char *)data;
@@ -54,12 +65,38 @@ static void repl_CCHmac(CCHmacAlgorithm algo, const void *key, size_t keyLen, co
     } @catch(id e) {}
 }
 
+static void hook_cchmac(void) {
+    if (g_tramp) return;
+    void *addr = dlsym(RTLD_DEFAULT, "CCHmac");
+    if (!addr) { tlog(@"CCHmac not found"); return; }
+    g_tramp = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_ANON | MAP_PRIVATE, -1, 0);
+    if (g_tramp == MAP_FAILED) { g_tramp = NULL; return; }
+    memcpy(g_tramp, addr, 16);
+    uint32_t *t = (uint32_t *)((char *)g_tramp + 16);
+    t[0] = 0x58000050;
+    t[1] = 0xd61f0200;
+    *(uint64_t *)((char *)g_tramp + 24) = (uint64_t)((uintptr_t)addr + 16);
+
+    long ps = sysconf(_SC_PAGESIZE);
+    uintptr_t page = (uintptr_t)addr & ~(uintptr_t)(ps - 1);
+    mprotect((void *)page, ps, PROT_READ | PROT_WRITE | PROT_EXEC);
+    uint32_t *a = (uint32_t *)addr;
+    a[0] = 0x58000050;
+    a[1] = 0xd61f0200;
+    *(uint64_t *)((char *)addr + 8) = (uint64_t)(uintptr_t)my_cchmac;
+    __builtin___clear_cache((char *)addr, (char *)addr + 16);
+    mprotect((void *)page, ps, PROT_READ | PROT_EXEC);
+    tlog(@"CCHmac hooked");
+}
+
+static const unsigned long long kOffGUObjectArray = 0x856B898ULL;
+static const unsigned long long kOffGNames        = 0x2CC2C98ULL;
+
 static NSString *build_capture_json(void) {
-    uintptr_t base = shadow_base();
-    if (!base) { tlog(@"no ShadowTrackerExtra base"); return nil; }
-    unsigned long long gu = (unsigned long long)(base + kOffGUObjectArray);
-    unsigned long long gn = (unsigned long long)(base + kOffGNames);
-    tlog([NSString stringWithFormat:@"base=%lx gu=%llx gn=%llx", (unsigned long)base, gu, gn]);
+    uintptr_t sbase = find_base("ShadowTrackerExtra");
+    unsigned long long gu = sbase ? (unsigned long long)(sbase + kOffGUObjectArray) : 0x10aad3898ULL;
+    unsigned long long gn = sbase ? (unsigned long long)(sbase + kOffGNames)        : 0x10522ac98ULL;
+    tlog([NSString stringWithFormat:@"shadow=%lx gu=%llx gn=%llx", (unsigned long)sbase, gu, gn]);
 
     return [NSString stringWithFormat:
         @"{"
@@ -127,7 +164,26 @@ static id json_repl(id self, SEL _cmd, NSData *data, NSJSONReadingOptions opt, N
     return res;
 }
 
-static void install_hooks(void) {
+static uintptr_t g_meemo_base = 0;
+static int g_meemo_patched = 0;
+
+static void apply_meemo_patches(void) {
+    if (g_meemo_patched || !g_meemo_base) return;
+    g_meemo_patched = 1;
+    int r1 = patch32(g_meemo_base + 0xf5410, 0xd2800000);
+    int r2 = patch32(g_meemo_base + 0xf5314, 0xd2800000);
+    int r3 = patch32(g_meemo_base + 0x525cc4, 0x14000054);
+    tlog([NSString stringWithFormat:@"meemo patches: %d %d %d", r1, r2, r3]);
+}
+
+static void wait_meemo(int tries) {
+    g_meemo_base = find_base("MeemoApp.framework");
+    if (!g_meemo_base && tries < 60) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ wait_meemo(tries + 1); });
+        return;
+    }
+    tlog([NSString stringWithFormat:@"MeemoApp base=%lx", (unsigned long)g_meemo_base]);
+    apply_meemo_patches();
     if (!o_json) {
         Class jc = objc_getClass("NSJSONSerialization");
         if (jc) {
@@ -135,15 +191,13 @@ static void install_hooks(void) {
             if (m) { o_json = method_setImplementation(m, (IMP)json_repl); tlog(@"[hook] json"); }
         }
     }
-    struct rebinding r[] = { { "CCHmac", (void *)repl_CCHmac, (void **)&orig_CCHmac } };
-    rebind_symbols(r, 1);
-    tlog(@"[hook] cchmac");
+    hook_cchmac();
 }
 
 __attribute__((constructor)) static void init_dylib(void) {
     prepare_sig();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        tlog(@"ioszoonmenu v4 loaded");
-        install_hooks();
+        tlog(@"ioszoonmenu v5 loaded");
+        wait_meemo(0);
     });
 }
