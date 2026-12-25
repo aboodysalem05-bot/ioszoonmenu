@@ -9,38 +9,35 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Theos
+      - name: Install deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y git curl perl clang lldb make libssl-dev unzip xz-utils ldid || true
-          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
-          git -C "$HOME/theos" submodule update --init --recursive
+          sudo apt-get install -y clang lld ldid curl unzip xz-utils
+
+      - name: Get iOS SDK
+        run: |
           curl -L https://github.com/theos/sdks/archive/master.tar.gz -o /tmp/sdks.tgz
           tar xzf /tmp/sdks.tgz -C /tmp
-          mkdir -p "$HOME/theos/sdks"
-          cp -r /tmp/sdks-master/*.sdk "$HOME/theos/sdks/"
-          echo "THEOS=$HOME/theos" >> $GITHUB_ENV
-                    if [ ! -x "$HOME/theos/toolchain/linux/iphone/bin/clang" ]; then
-            echo "=== available toolchain assets ==="
-            curl -s https://api.github.com/repos/theos/toolchain/releases/latest | grep -oE '"browser_download_url"[^,]+' || true
-            TC_URL=$(curl -s https://api.github.com/repos/theos/toolchain/releases/latest | grep -oE 'https://[^"]+' | grep -iE 'linux.*(tar|zip)' | head -n1)
-            echo "chosen: $TC_URL"
-            mkdir -p "$HOME/theos/toolchain"
-            curl -fL "$TC_URL" -o /tmp/tc.bin
-            ( tar xJf /tmp/tc.bin -C "$HOME/theos/toolchain" || tar xzf /tmp/tc.bin -C "$HOME/theos/toolchain" )
-            ls -la "$HOME/theos/toolchain"
-          fi
-          ls -la "$HOME/theos/toolchain/linux/iphone/bin/clang" || true
+          ls -d /tmp/sdks-master/*.sdk
+          SDK=$(ls -d /tmp/sdks-master/*.sdk | sort | tail -1)
+          echo "SDK=$SDK" >> $GITHUB_ENV
 
-      - name: Build
-        run: make package THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1
+      - name: Compile dylib
+        run: |
+          cp Tweak.x Tweak.m
+          clang -target arm64-apple-ios15.0 \
+            -isysroot "$SDK" \
+            -dynamiclib -fuse-ld=lld \
+            -fno-objc-arc -O2 -fvisibility=hidden \
+            -framework UIKit -framework Foundation \
+            -Wl,-undefined,dynamic_lookup \
+            -o ioszoonmenu.dylib Tweak.m fishhook.c
+          ls -la ioszoonmenu.dylib
 
       - name: Package framework
         run: |
-          DYLIB=$(find .theos/obj -name 'ioszoonmenu.dylib' | head -1)
-          echo "dylib=$DYLIB"
           mkdir -p out/GameAnalyticsKit.framework
-          cp "$DYLIB" out/GameAnalyticsKit.framework/GameAnalyticsKit
+          cp ioszoonmenu.dylib out/GameAnalyticsKit.framework/GameAnalyticsKit
           strip -x out/GameAnalyticsKit.framework/GameAnalyticsKit || true
           cat > out/GameAnalyticsKit.framework/Info.plist << 'EOF'
           <?xml version="1.0" encoding="UTF-8"?>
