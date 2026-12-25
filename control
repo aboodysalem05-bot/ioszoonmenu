@@ -1,0 +1,8 @@
+Package: com.ioszoonmenu
+Name: ioszoonmenu
+Version: 1.0
+Architecture: iphoneos-arm64
+Description: IOSZOON menu
+Maintainer: you
+Author: you
+Section: Tweaks
