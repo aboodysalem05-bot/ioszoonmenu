@@ -134,7 +134,7 @@ static id json_repl(id self, SEL _cmd, NSData *data, NSJSONReadingOptions opt, N
     @try {
         if ([res isKindOfClass:[NSDictionary class]]) {
             NSDictionary *d = (NSDictionary *)res;
-            if (d[@"status"] || d[@"messenger"] || d[@"debname"] || d[@"srv_sig"] || d[@"login_text"]) {
+            if (d[@"srv_sig"] != nil) {
                 tlog([NSString stringWithFormat:@"json hit keys=%lu", (unsigned long)d.count]);
                 NSDictionary *cached = load_cached();
                 if (cached) { tlog(@"json substituted"); return cached; }
