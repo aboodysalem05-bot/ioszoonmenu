@@ -29,17 +29,10 @@ static uintptr_t find_base(const char *needle) {
     return 0;
 }
 
-static int patch32(uintptr_t addr, uint32_t new_insn) {
-    if (!addr) return -1;
-    uint32_t cur = *(volatile uint32_t *)addr;
-    if (cur == new_insn) return 0;
-    long ps = sysconf(_SC_PAGESIZE);
-    uintptr_t page = addr & ~(uintptr_t)(ps - 1);
-    if (mprotect((void *)page, ps, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return -2;
-    *(volatile uint32_t *)addr = new_insn;
-    __builtin___clear_cache((char *)addr, (char *)addr + 4);
-    mprotect((void *)page, ps, PROT_READ | PROT_EXEC);
-    return 0;
+static NSString *hexstr(const unsigned char *b, size_t n) {
+    NSMutableString *s = [NSMutableString stringWithCapacity:n*2];
+    for (size_t i = 0; i < n; i++) [s appendFormat:@"%02x", b[i]];
+    return s;
 }
 
 static unsigned char g_realSig[32];
@@ -57,11 +50,23 @@ static void prepare_sig(void) {
 }
 
 static void (*orig_CCHmac)(CCHmacAlgorithm, const void *, size_t, const void *, size_t, void *);
+static int g_hmacLogs = 0;
 
 static void repl_CCHmac(CCHmacAlgorithm algo, const void *key, size_t keyLen, const void *data, size_t dataLen, void *macOut) {
     if (orig_CCHmac) orig_CCHmac(algo, key, keyLen, data, dataLen, macOut);
     @try {
         if (!g_sigReady) prepare_sig();
+        if (g_hmacLogs < 30) {
+            g_hmacLogs++;
+            NSString *ks = hexstr((const unsigned char *)key, keyLen > 32 ? 32 : keyLen);
+            NSString *ds = @"";
+            if (dataLen > 0) {
+                ds = [[NSString alloc] initWithBytes:data length:dataLen > 120 ? 120 : dataLen encoding:NSUTF8StringEncoding] ?: @"(bin)";
+            }
+            NSString *os = hexstr((const unsigned char *)macOut, 32);
+            tlog([NSString stringWithFormat:@"hmac#%d algo=%d klen=%zu key=%@ data=%@ out=%@",
+                g_hmacLogs, (int)algo, keyLen, ks, ds, os]);
+        }
         const char *ds = (const char *)data;
         int isResp = (dataLen > 3 && memcmp(ds, "ok|", 3) == 0) || (dataLen > 6 && memcmp(ds, "error|", 6) == 0);
         if (isResp && macOut) {
@@ -113,7 +118,6 @@ static NSString *build_capture_json(void) {
 static IMP o_json = NULL;
 static NSDictionary *g_cached = nil;
 
-/* forward declaration — fixes "use of undeclared identifier 'json_repl'" */
 static id json_repl(id self, SEL _cmd, NSData *data, NSJSONReadingOptions opt, NSError **err);
 
 static NSDictionary *load_cached(void) {
@@ -141,7 +145,7 @@ static id json_repl(id self, SEL _cmd, NSData *data, NSJSONReadingOptions opt, N
         if ([res isKindOfClass:[NSDictionary class]]) {
             NSDictionary *d = (NSDictionary *)res;
             if (d[@"srv_sig"] != nil) {
-                tlog([NSString stringWithFormat:@"json srv_sig hit keys=%lu", (unsigned long)d.count]);
+                tlog([NSString stringWithFormat:@"json srv_sig keys=%lu", (unsigned long)d.count]);
                 NSDictionary *cached = load_cached();
                 if (cached) { tlog(@"json substituted"); return cached; }
             }
@@ -160,37 +164,13 @@ static void install_json_hook(void) {
     tlog(@"json hook installed");
 }
 
-static uintptr_t g_meemo_base = 0;
-static int g_meemo_patched = 0;
-
-static void apply_meemo_patches(void) {
-    if (g_meemo_patched || !g_meemo_base) return;
-    g_meemo_patched = 1;
-    int r1 = patch32(g_meemo_base + 0xf5410, 0xd2800000);
-    int r2 = patch32(g_meemo_base + 0xf5314, 0xd2800000);
-    int r3 = patch32(g_meemo_base + 0x525cc4, 0x14000054);
-    tlog([NSString stringWithFormat:@"meemo patches %d %d %d", r1, r2, r3]);
-}
-
-static void wait_meemo(int tries) {
-    g_meemo_base = find_base("MeemoApp.framework");
-    if (!g_meemo_base && tries < 60) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ wait_meemo(tries + 1); });
-        return;
-    }
-    tlog([NSString stringWithFormat:@"MeemoApp base=%lx", (unsigned long)g_meemo_base]);
-    apply_meemo_patches();
-    install_json_hook();
-}
-
 __attribute__((constructor)) static void init_dylib(void) {
     prepare_sig();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        tlog(@"ioszoonmenu v6 loaded");
+        tlog(@"ioszoonmenu v7 loaded");
         struct rebinding r[] = { { "CCHmac", (void *)repl_CCHmac, (void **)&orig_CCHmac } };
         rebind_symbols(r, 1);
         tlog(@"cchmac hooked");
         install_json_hook();
-        wait_meemo(0);
     });
 }
