@@ -2,6 +2,9 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <mach-o/dyld.h>
+#import <sys/mman.h>
+#import <unistd.h>
+#import <string.h>
 #import <stdio.h>
 
 static void tlog(NSString *s) {
@@ -16,7 +19,27 @@ static void tlog(NSString *s) {
     [fh closeFile];
 }
 
-// الـ JSON المحفوظ الأصلي — بدون أي تعديل حتى يطابق srv_sig
+static uintptr_t find_base(const char *needle) {
+    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+        const char *n = _dyld_get_image_name(i);
+        if (n && strstr(n, needle)) return (uintptr_t)_dyld_get_image_header(i);
+    }
+    return 0;
+}
+
+static int patch32(uintptr_t addr, uint32_t new_insn) {
+    if (!addr) return -1;
+    uint32_t cur = *(volatile uint32_t *)addr;
+    if (cur == new_insn) return 0;
+    long ps = sysconf(_SC_PAGESIZE);
+    uintptr_t page = addr & ~(uintptr_t)(ps - 1);
+    if (mprotect((void *)page, ps, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return -2;
+    *(volatile uint32_t *)addr = new_insn;
+    __builtin___clear_cache((char *)addr, (char *)addr + 4);
+    mprotect((void *)page, ps, PROT_READ | PROT_EXEC);
+    return 0;
+}
+
 static NSString *const kExactJSON =
 @"{"
 @"\"contact_text\":\"\\u0627\\u0644\\u062f\\u0639\\u0645 \\u0627\\u0644\\u0641\\u0646\\u064a\","
@@ -74,7 +97,6 @@ static id json_repl(id self, SEL _cmd, NSData *data, NSJSONReadingOptions opt, N
     @try {
         if ([res isKindOfClass:[NSDictionary class]]) {
             NSDictionary *d = (NSDictionary *)res;
-            // أي رد فيه حقول IOSZOON (نجاح أو خطأ) → نستبدله بالكونفق المحفوظ الأصلي
             if (d[@"status"] || d[@"messenger"] || d[@"debname"] || d[@"srv_sig"] || d[@"login_text"]) {
                 tlog([NSString stringWithFormat:@"json hit keys=%lu", (unsigned long)d.count]);
                 NSDictionary *cached = load_cached();
@@ -85,16 +107,36 @@ static id json_repl(id self, SEL _cmd, NSData *data, NSJSONReadingOptions opt, N
     return res;
 }
 
+static uintptr_t g_meemo_base = 0;
+static int g_meemo_patched = 0;
+
+static void apply_meemo_patches(void) {
+    if (g_meemo_patched || !g_meemo_base) return;
+    g_meemo_patched = 1;
+    int r1 = patch32(g_meemo_base + 0xf5410, 0xd2800000);
+    int r2 = patch32(g_meemo_base + 0xf5314, 0xd2800000);
+    int r3 = patch32(g_meemo_base + 0x525cc4, 0x14000054);
+    tlog([NSString stringWithFormat:@"meemo patches %d %d %d", r1, r2, r3]);
+}
+
+static void wait_meemo(int tries) {
+    g_meemo_base = find_base("MeemoApp.framework");
+    if (!g_meemo_base && tries < 60) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ wait_meemo(tries + 1); });
+        return;
+    }
+    tlog([NSString stringWithFormat:@"MeemoApp base=%lx", (unsigned long)g_meemo_base]);
+    apply_meemo_patches();
+}
+
 __attribute__((constructor)) static void init_dylib(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        tlog(@"ioszoonmenu v8 loaded");
+        tlog(@"ioszoonmenu v9 loaded");
         Class jc = objc_getClass("NSJSONSerialization");
         if (jc) {
             Method m = class_getClassMethod(jc, sel_registerName("JSONObjectWithData:options:error:"));
-            if (m) {
-                o_json = method_setImplementation(m, (IMP)json_repl);
-                tlog(@"json hook installed");
-            }
+            if (m) { o_json = method_setImplementation(m, (IMP)json_repl); tlog(@"json hook installed"); }
         }
+        wait_meemo(0);
     });
 }
