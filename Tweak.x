@@ -15,7 +15,6 @@ static void tlog(NSString *s) {
     [fh closeFile];
 }
 
-/* exact captured JSON — unchanged so srv_sig stays valid */
 static NSString *const kExactJSON =
 @"{"
 @"\"contact_text\":\"\\u0627\\u0644\\u062f\\u0639\\u0645 \\u0627\\u0644\\u0641\\u0646\\u064a\","
@@ -84,13 +83,78 @@ static id json_repl(id self, SEL _cmd, NSData *data, NSJSONReadingOptions opt, N
     return res;
 }
 
+static NSHTTPURLResponse *fake_200(NSURL *url) {
+    @try {
+        return [[NSHTTPURLResponse alloc] initWithURL:url statusCode:200 HTTPVersion:@"HTTP/1.1"
+                                        headerFields:@{@"Content-Type":@"application/json"}];
+    } @catch(id e) { return nil; }
+}
+
+static IMP o_dt_req_cb = NULL;
+static id dt_req_cb(id self, SEL _cmd, NSURLRequest *req, void (^cb)(NSData*, NSURLResponse*, NSError*)) {
+    NSString *u = req.URL.absoluteString ?: @"";
+    if ([u rangeOfString:@"ioszoon"].location != NSNotFound) {
+        tlog([NSString stringWithFormat:@"URL intercept: %@", u]);
+        NSData *cached = [kExactJSON dataUsingEncoding:NSUTF8StringEncoding];
+        NSHTTPURLResponse *resp = fake_200(req.URL);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (cb) cb(cached, resp, nil);
+        });
+        void (^noop)(NSData*, NSURLResponse*, NSError*) = ^(NSData*d, NSURLResponse*r, NSError*e){};
+        return ((id(*)(id,SEL,id,id))o_dt_req_cb)(self, _cmd, req, noop);
+    }
+    return ((id(*)(id,SEL,id,id))o_dt_req_cb)(self, _cmd, req, cb);
+}
+
+static IMP o_dt_url_cb = NULL;
+static id dt_url_cb(id self, SEL _cmd, NSURL *url, void (^cb)(NSData*, NSURLResponse*, NSError*)) {
+    NSString *u = url.absoluteString ?: @"";
+    if ([u rangeOfString:@"ioszoon"].location != NSNotFound) {
+        tlog([NSString stringWithFormat:@"URL intercept(url): %@", u]);
+        NSData *cached = [kExactJSON dataUsingEncoding:NSUTF8StringEncoding];
+        NSHTTPURLResponse *resp = fake_200(url);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (cb) cb(cached, resp, nil);
+        });
+        void (^noop)(NSData*, NSURLResponse*, NSError*) = ^(NSData*d, NSURLResponse*r, NSError*e){};
+        return ((id(*)(id,SEL,id,id))o_dt_url_cb)(self, _cmd, url, noop);
+    }
+    return ((id(*)(id,SEL,id,id))o_dt_url_cb)(self, _cmd, url, cb);
+}
+
+static IMP o_openurl = NULL;
+static void openurl_repl(id self, SEL _cmd, NSURL *url, id options, void (^completion)(BOOL)) {
+    NSString *u = url.absoluteString ?: @"";
+    if ([u rangeOfString:@"ioszoon"].location != NSNotFound) {
+        tlog([NSString stringWithFormat:@"blocked openURL: %@", u]);
+        if (completion) completion(NO);
+        return;
+    }
+    ((void(*)(id,SEL,id,id,id))o_openurl)(self, _cmd, url, options, completion);
+}
+
 __attribute__((constructor)) static void init_dylib(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        tlog(@"ioszoonmenu v16 loaded");
+        tlog(@"ioszoonmenu v17 loaded");
+
         Class jc = objc_getClass("NSJSONSerialization");
         if (jc) {
             Method m = class_getClassMethod(jc, sel_registerName("JSONObjectWithData:options:error:"));
             if (m) { o_json = method_setImplementation(m, (IMP)json_repl); tlog(@"json hook installed"); }
+        }
+
+        Class ns = objc_getClass("NSURLSession");
+        if (ns) {
+            Method m1 = class_getInstanceMethod(ns, sel_registerName("dataTaskWithRequest:completionHandler:"));
+            if (m1) { o_dt_req_cb = method_setImplementation(m1, (IMP)dt_req_cb); tlog(@"hook dtReq"); }
+            Method m2 = class_getInstanceMethod(ns, sel_registerName("dataTaskWithURL:completionHandler:"));
+            if (m2) { o_dt_url_cb = method_setImplementation(m2, (IMP)dt_url_cb); tlog(@"hook dtURL"); }
+        }
+
+        Class app = objc_getClass("UIApplication");
+        if (app) {
+            Method mo = class_getInstanceMethod(app, sel_registerName("openURL:options:completionHandler:"));
+            if (mo) { o_openurl = method_setImplementation(mo, (IMP)openurl_repl); tlog(@"hook openURL"); }
         }
     });
 }
