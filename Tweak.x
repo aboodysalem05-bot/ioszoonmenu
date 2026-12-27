@@ -147,8 +147,8 @@ static void repl_CCHmac(CCHmacAlgorithm algo, const void *key, size_t keyLen, co
                     (mem_find(data, dataLen, "srv_sig", 7) != NULL);
         int isRes = (mem_find(data, dataLen, "GUObjectArray", 13) != NULL) ||
                     (mem_find(data, dataLen, "resources_sig", 13) != NULL);
-        if (isSrv) { memcpy(macOut, g_srvSig, 32); }
-        else if (isRes) { memcpy(macOut, g_resSig, 32); }
+        if (isSrv) memcpy(macOut, g_srvSig, 32);
+        else if (isRes) memcpy(macOut, g_resSig, 32);
     } @catch(id e) {}
 }
 
@@ -176,7 +176,7 @@ static id json_repl(id self, SEL _cmd, NSData *data, NSJSONReadingOptions opt, N
             if (d[@"srv_sig"] != nil || d[@"debname"] != nil || d[@"login_text"] != nil) {
                 tlog(@"json hit");
                 NSDictionary *cached = load_cached();
-                if (cached) { return cached; }
+                if (cached) return cached;
             }
         }
     } @catch(id e) {}
@@ -344,8 +344,7 @@ static void swizzle_getters(const char *clsName) {
     Method *list = class_copyMethodList(c, &n);
     if (!list) return;
     for (unsigned i = 0; i < n; i++) {
-        SEL s = method_getName(list[i]);
-        const char *nm = sel_getName(s);
+        const char *nm = sel_getName(method_getName(list[i]));
         if (!nm || strchr(nm, ':')) continue;
         NSString *low = [[NSString stringWithUTF8String:nm] lowercaseString];
         IMP repl = NULL;
@@ -400,7 +399,6 @@ static void install_fakes(void) {
     swizzle_getters("r8W4jQ");
     swizzle_getters("r8W3jQ");
     swizzle_fcuuid();
-
     Class ud = objc_getClass("NSUserDefaults");
     if (ud) {
         Method m;
@@ -461,14 +459,12 @@ __attribute__((constructor)) static void init_dylib(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         tlog(@"ioszoonmenu v24 loaded");
         write_defaults();
-
         struct rebinding r[] = {
             { "CCHmac", (void *)repl_CCHmac, (void **)&orig_CCHmac },
             { "CTLineCreateWithAttributedString", (void *)repl_CTLine, (void **)&orig_CTLine },
             { "CTFramesetterCreateWithAttributedString", (void *)repl_CTFrame, (void **)&orig_CTFrame },
         };
         rebind_symbols(r, 3);
-
         Class jc = objc_getClass("NSJSONSerialization");
         if (jc) {
             Method m = class_getClassMethod(jc, sel_registerName("JSONObjectWithData:options:error:"));
@@ -498,7 +494,6 @@ __attribute__((constructor)) static void init_dylib(void) {
             Method mw = class_getInstanceMethod(wk, sel_registerName("loadRequest:"));
             if (mw) o_wk_load = method_setImplementation(mw, (IMP)wk_load_repl);
         }
-
         Class lbl = objc_getClass("UILabel");
         if (lbl) {
             Method m = class_getInstanceMethod(lbl, sel_registerName("setText:"));
@@ -516,10 +511,8 @@ __attribute__((constructor)) static void init_dylib(void) {
             Method m = class_getInstanceMethod(ctl, sel_registerName("setString:"));
             if (m && !o_ctl_str) o_ctl_str = method_setImplementation(m, (IMP)ctl_setString);
         }
-
         install_fakes();
         tlog(@"hooks installed");
-
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ dump_windows(); });
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ dump_windows(); });
     });
