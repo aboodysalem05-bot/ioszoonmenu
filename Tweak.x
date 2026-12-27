@@ -8,7 +8,8 @@
 #include "fishhook.h"
 
 static void tlog(NSString *s) {
-    NSLog(@"[IOSZOON] %@", s);
+    if (!s) return;
+    NSLog(@"[IOSZOON] %s", [s UTF8String]);
     NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"ioszoonmenu.log"];
     NSString *line = [s stringByAppendingString:@"\n"];
     NSFileManager *fm = [NSFileManager defaultManager];
@@ -19,12 +20,16 @@ static void tlog(NSString *s) {
     [fh closeFile];
 }
 
+static int g_toastHits = 0;
+
 static void log_callstack(const char *tag) {
     @try {
         NSArray *cs = [NSThread callStackSymbols];
-        NSUInteger lim = cs.count > 25 ? 25 : cs.count;
-        for (NSUInteger i = 0; i < lim; i++)
-            tlog([NSString stringWithFormat:@"  %s[%lu] %@", tag, (unsigned long)i, cs[i]]);
+        NSUInteger lim = cs.count > 14 ? 14 : cs.count;
+        for (NSUInteger i = 0; i < lim; i++) {
+            NSString *line = [NSString stringWithFormat:@"  %s[%lu] %@", tag, (unsigned long)i, cs[i]];
+            NSLog(@"[IOSZOON] %s", [line UTF8String]);
+        }
     } @catch(id e) {}
 }
 
@@ -34,43 +39,62 @@ static BOOL looks_like_toast(NSString *t) {
            ([t rangeOfString:@"Complete device"].location != NSNotFound);
 }
 
-static IMP o_lbl_text = NULL, o_lbl_attr = NULL, o_tv_text = NULL, o_ctl_str = NULL;
+static IMP o_lbl_text = NULL, o_lbl_attr = NULL, o_tv_text = NULL, o_alert_title = NULL, o_alert_msg = NULL;
+
 static void lbl_setText(id self, SEL _cmd, id t) {
-    @try { if ([t isKindOfClass:[NSString class]] && looks_like_toast(t)) {
-        tlog([NSString stringWithFormat:@"TOAST-LBL: %@", t]); log_callstack("LBL"); } } @catch(id e) {}
+    @try {
+        if ([t isKindOfClass:[NSString class]] && looks_like_toast(t) && g_toastHits < 4) {
+            g_toastHits++;
+            NSString *s = [NSString stringWithFormat:@"TOAST-LBL class=%@ text=%@", NSStringFromClass([self class]), t];
+            tlog(s);
+            log_callstack("LBL");
+        }
+    } @catch(id e) {}
     if (o_lbl_text) ((void(*)(id,SEL,id))o_lbl_text)(self, _cmd, t);
 }
 static void lbl_setAttr(id self, SEL _cmd, id a) {
-    @try { if ([a isKindOfClass:[NSAttributedString class]] && looks_like_toast([(NSAttributedString *)a string])) {
-        tlog([NSString stringWithFormat:@"TOAST-LBLATTR: %@", [(NSAttributedString *)a string]]); log_callstack("LBLATTR"); } } @catch(id e) {}
+    @try {
+        if ([a isKindOfClass:[NSAttributedString class]] && looks_like_toast([(NSAttributedString *)a string]) && g_toastHits < 4) {
+            g_toastHits++;
+            NSString *s = [NSString stringWithFormat:@"TOAST-LBLATTR class=%@ text=%@", NSStringFromClass([self class]), [(NSAttributedString *)a string]];
+            tlog(s);
+            log_callstack("LBLATTR");
+        }
+    } @catch(id e) {}
     if (o_lbl_attr) ((void(*)(id,SEL,id))o_lbl_attr)(self, _cmd, a);
 }
 static void tv_setText(id self, SEL _cmd, id t) {
-    @try { if ([t isKindOfClass:[NSString class]] && looks_like_toast(t)) {
-        tlog([NSString stringWithFormat:@"TOAST-TV: %@", t]); log_callstack("TV"); } } @catch(id e) {}
+    @try {
+        if ([t isKindOfClass:[NSString class]] && looks_like_toast(t) && g_toastHits < 4) {
+            g_toastHits++;
+            NSString *s = [NSString stringWithFormat:@"TOAST-TV class=%@ text=%@", NSStringFromClass([self class]), t];
+            tlog(s);
+            log_callstack("TV");
+        }
+    } @catch(id e) {}
     if (o_tv_text) ((void(*)(id,SEL,id))o_tv_text)(self, _cmd, t);
 }
-static void ctl_setString(id self, SEL _cmd, id t) {
-    @try { if ([t isKindOfClass:[NSString class]] && looks_like_toast(t)) {
-        tlog([NSString stringWithFormat:@"TOAST-CTL: %@", t]); log_callstack("CTL"); } } @catch(id e) {}
-    if (o_ctl_str) ((void(*)(id,SEL,id))o_ctl_str)(self, _cmd, t);
-}
-
-static void *(*orig_CTLine)(void *);
-static void *repl_CTLine(void *attr) {
+static void alert_setTitle(id self, SEL _cmd, id t) {
     @try {
-        NSString *s = [(__bridge NSAttributedString *)attr string];
-        if (looks_like_toast(s)) { tlog([NSString stringWithFormat:@"TOAST-CTLINE: %@", s]); log_callstack("CTLINE"); }
+        if ([t isKindOfClass:[NSString class]] && looks_like_toast(t) && g_toastHits < 4) {
+            g_toastHits++;
+            NSString *s = [NSString stringWithFormat:@"TOAST-ALERT-TITLE %@", t];
+            tlog(s);
+            log_callstack("ALERT");
+        }
     } @catch(id e) {}
-    return orig_CTLine ? orig_CTLine(attr) : NULL;
+    if (o_alert_title) ((void(*)(id,SEL,id))o_alert_title)(self, _cmd, t);
 }
-static void *(*orig_CTFrame)(void *);
-static void *repl_CTFrame(void *attr) {
+static void alert_setMsg(id self, SEL _cmd, id t) {
     @try {
-        NSString *s = [(__bridge NSAttributedString *)attr string];
-        if (looks_like_toast(s)) { tlog([NSString stringWithFormat:@"TOAST-CTFRAME: %@", s]); log_callstack("CTFRAME"); }
+        if ([t isKindOfClass:[NSString class]] && looks_like_toast(t) && g_toastHits < 4) {
+            g_toastHits++;
+            NSString *s = [NSString stringWithFormat:@"TOAST-ALERT-MSG %@", t];
+            tlog(s);
+            log_callstack("ALERTMSG");
+        }
     } @catch(id e) {}
-    return orig_CTFrame ? orig_CTFrame(attr) : NULL;
+    if (o_alert_msg) ((void(*)(id,SEL,id))o_alert_msg)(self, _cmd, t);
 }
 
 static NSString *const kFakeUDID  = @"00008110-001A2B3C4D5E6F70";
@@ -195,32 +219,6 @@ static NSData *json_for_url(NSURL *url) {
     }
     return [kExactJSON dataUsingEncoding:NSUTF8StringEncoding];
 }
-static void simulate_callback(void) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
-        NSArray *types = info[@"CFBundleURLTypes"];
-        NSString *scheme = nil;
-        for (NSDictionary *t in types) {
-            NSArray *arr = t[@"CFBundleURLSchemes"];
-            if (arr.count) { scheme = arr[0]; break; }
-        }
-        if (!scheme) return;
-        NSString *s = [NSString stringWithFormat:@"%@://udid?udid=%@&deviceModel=%@&key=%@", scheme, kFakeUDID, kFakeModel, kFakeKey];
-        NSURL *cb = [NSURL URLWithString:s];
-        id del = [UIApplication sharedApplication].delegate;
-        SEL sel1 = @selector(application:openURL:options:);
-        if ([del respondsToSelector:sel1]) {
-            ((void(*)(id,SEL,id,id,id))objc_msgSend)(del, sel1, [UIApplication sharedApplication], cb, @{});
-            tlog(@"simulated callback");
-        } else {
-            SEL sel2 = @selector(application:openURL:);
-            if ([del respondsToSelector:sel2]) {
-                ((BOOL(*)(id,SEL,id,id))objc_msgSend)(del, sel2, [UIApplication sharedApplication], cb);
-                tlog(@"simulated callback old");
-            }
-        }
-    });
-}
 
 static IMP o_dt_req_cb = NULL, o_dt_url_cb = NULL;
 static id dt_req_cb(id self, SEL _cmd, NSURLRequest *req, void (^cb)(NSData*, NSURLResponse*, NSError*)) {
@@ -230,7 +228,6 @@ static id dt_req_cb(id self, SEL _cmd, NSURLRequest *req, void (^cb)(NSData*, NS
         NSData *cached = json_for_url(req.URL);
         NSHTTPURLResponse *resp = fake_200(req.URL);
         dispatch_async(dispatch_get_main_queue(), ^{ if (cb) cb(cached, resp, nil); });
-        if ([u rangeOfString:@"udid" options:NSCaseInsensitiveSearch].location != NSNotFound) simulate_callback();
         void (^noop)(NSData*, NSURLResponse*, NSError*) = ^(NSData*d, NSURLResponse*r, NSError*e){};
         return ((id(*)(id,SEL,id,id))o_dt_req_cb)(self, _cmd, req, noop);
     }
@@ -243,47 +240,10 @@ static id dt_url_cb(id self, SEL _cmd, NSURL *url, void (^cb)(NSData*, NSURLResp
         NSData *cached = json_for_url(url);
         NSHTTPURLResponse *resp = fake_200(url);
         dispatch_async(dispatch_get_main_queue(), ^{ if (cb) cb(cached, resp, nil); });
-        if ([u rangeOfString:@"udid" options:NSCaseInsensitiveSearch].location != NSNotFound) simulate_callback();
         void (^noop)(NSData*, NSURLResponse*, NSError*) = ^(NSData*d, NSURLResponse*r, NSError*e){};
         return ((id(*)(id,SEL,id,id))o_dt_url_cb)(self, _cmd, url, noop);
     }
     return ((id(*)(id,SEL,id,id))o_dt_url_cb)(self, _cmd, url, cb);
-}
-
-static IMP o_openurl_opts = NULL, o_openurl_old = NULL, o_safari_init = NULL, o_wk_load = NULL;
-static void openurl_opts_repl(id self, SEL _cmd, NSURL *url, id options, void (^completion)(BOOL)) {
-    NSString *u = url.absoluteString ?: @"";
-    if ([u rangeOfString:@"ioszoon"].location != NSNotFound) {
-        tlog([NSString stringWithFormat:@"openURL(opts): %@", u]);
-        if (completion) completion(YES);
-        simulate_callback();
-        return;
-    }
-    ((void(*)(id,SEL,id,id,id))o_openurl_opts)(self, _cmd, url, options, completion);
-}
-static BOOL openurl_old_repl(id self, SEL _cmd, NSURL *url) {
-    NSString *u = url.absoluteString ?: @"";
-    if ([u rangeOfString:@"ioszoon"].location != NSNotFound) {
-        tlog([NSString stringWithFormat:@"openURL(old): %@", u]);
-        simulate_callback();
-        return YES;
-    }
-    return ((BOOL(*)(id,SEL,id))o_openurl_old)(self, _cmd, url);
-}
-static id safari_init_repl(id self, SEL _cmd, NSURL *url) {
-    NSString *u = url.absoluteString ?: @"";
-    if ([u rangeOfString:@"ioszoon"].location != NSNotFound) {
-        tlog(@"SFSafari intercepted"); simulate_callback();
-        return ((id(*)(id,SEL,id))o_safari_init)(self, _cmd, [NSURL URLWithString:@"about:blank"]);
-    }
-    return ((id(*)(id,SEL,id))o_safari_init)(self, _cmd, url);
-}
-static id wk_load_repl(id self, SEL _cmd, NSURLRequest *req) {
-    NSString *u = req.URL.absoluteString ?: @"";
-    if ([u rangeOfString:@"ioszoon"].location != NSNotFound) {
-        tlog(@"WKWebView intercepted"); simulate_callback(); return nil;
-    }
-    return ((id(*)(id,SEL,id))o_wk_load)(self, _cmd, req);
 }
 
 static id ret_udid(id self, SEL _cmd) { return kFakeUDID; }
@@ -421,26 +381,6 @@ static void install_fakes(void) {
     }
 }
 
-static void dump_view(UIView *v, int depth) {
-    if (depth > 10) return;
-    @try {
-        NSString *cls = NSStringFromClass([v class]);
-        NSString *txt = nil;
-        if ([v isKindOfClass:[UILabel class]]) txt = [(UILabel *)v text];
-        else if ([v isKindOfClass:[UITextView class]]) txt = [(UITextView *)v text];
-        if (txt.length > 0) tlog([NSString stringWithFormat:@"VIEW d=%d %@ : %@", depth, cls, txt]);
-        for (UIView *s in v.subviews) dump_view(s, depth+1);
-    } @catch(id e) {}
-}
-static void dump_windows(void) {
-    @try {
-        for (UIWindow *w in [UIApplication sharedApplication].windows) {
-            tlog([NSString stringWithFormat:@"=== WINDOW %@", NSStringFromClass([w class])]);
-            dump_view(w, 0);
-        }
-    } @catch(id e) {}
-}
-
 static void write_defaults(void) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     for (NSString *k in @[@"udid",@"UDID",@"deviceUDID",@"user_udid",@"savedUDID",@"device_id"])
@@ -457,14 +397,12 @@ static void write_defaults(void) {
 __attribute__((constructor)) static void init_dylib(void) {
     prepare_sigs();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        tlog(@"ioszoonmenu v24 loaded");
+        tlog(@"ioszoonmenu v25 loaded");
         write_defaults();
         struct rebinding r[] = {
             { "CCHmac", (void *)repl_CCHmac, (void **)&orig_CCHmac },
-            { "CTLineCreateWithAttributedString", (void *)repl_CTLine, (void **)&orig_CTLine },
-            { "CTFramesetterCreateWithAttributedString", (void *)repl_CTFrame, (void **)&orig_CTFrame },
         };
-        rebind_symbols(r, 3);
+        rebind_symbols(r, 1);
         Class jc = objc_getClass("NSJSONSerialization");
         if (jc) {
             Method m = class_getClassMethod(jc, sel_registerName("JSONObjectWithData:options:error:"));
@@ -477,43 +415,26 @@ __attribute__((constructor)) static void init_dylib(void) {
             Method m2 = class_getInstanceMethod(ns, sel_registerName("dataTaskWithURL:completionHandler:"));
             if (m2) o_dt_url_cb = method_setImplementation(m2, (IMP)dt_url_cb);
         }
-        Class app = objc_getClass("UIApplication");
-        if (app) {
-            Method mo = class_getInstanceMethod(app, sel_registerName("openURL:options:completionHandler:"));
-            if (mo) o_openurl_opts = method_setImplementation(mo, (IMP)openurl_opts_repl);
-            Method mo2 = class_getInstanceMethod(app, sel_registerName("openURL:"));
-            if (mo2) o_openurl_old = method_setImplementation(mo2, (IMP)openurl_old_repl);
-        }
-        Class sf = objc_getClass("SFSafariViewController");
-        if (sf) {
-            Method ms = class_getInstanceMethod(sf, sel_registerName("initWithURL:"));
-            if (ms) o_safari_init = method_setImplementation(ms, (IMP)safari_init_repl);
-        }
-        Class wk = objc_getClass("WKWebView");
-        if (wk) {
-            Method mw = class_getInstanceMethod(wk, sel_registerName("loadRequest:"));
-            if (mw) o_wk_load = method_setImplementation(mw, (IMP)wk_load_repl);
-        }
         Class lbl = objc_getClass("UILabel");
         if (lbl) {
             Method m = class_getInstanceMethod(lbl, sel_registerName("setText:"));
-            if (m && !o_lbl_text) o_lbl_text = method_setImplementation(m, (IMP)lbl_setText);
+            if (m) o_lbl_text = method_setImplementation(m, (IMP)lbl_setText);
             Method m2 = class_getInstanceMethod(lbl, sel_registerName("setAttributedText:"));
-            if (m2 && !o_lbl_attr) o_lbl_attr = method_setImplementation(m2, (IMP)lbl_setAttr);
+            if (m2) o_lbl_attr = method_setImplementation(m2, (IMP)lbl_setAttr);
         }
         Class tv = objc_getClass("UITextView");
         if (tv) {
             Method m = class_getInstanceMethod(tv, sel_registerName("setText:"));
-            if (m && !o_tv_text) o_tv_text = method_setImplementation(m, (IMP)tv_setText);
+            if (m) o_tv_text = method_setImplementation(m, (IMP)tv_setText);
         }
-        Class ctl = objc_getClass("CATextLayer");
-        if (ctl) {
-            Method m = class_getInstanceMethod(ctl, sel_registerName("setString:"));
-            if (m && !o_ctl_str) o_ctl_str = method_setImplementation(m, (IMP)ctl_setString);
+        Class ac = objc_getClass("UIAlertController");
+        if (ac) {
+            Method m = class_getInstanceMethod(ac, sel_registerName("setTitle:"));
+            if (m) o_alert_title = method_setImplementation(m, (IMP)alert_setTitle);
+            Method m2 = class_getInstanceMethod(ac, sel_registerName("setMessage:"));
+            if (m2) o_alert_msg = method_setImplementation(m2, (IMP)alert_setMsg);
         }
         install_fakes();
         tlog(@"hooks installed");
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ dump_windows(); });
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ dump_windows(); });
     });
 }
