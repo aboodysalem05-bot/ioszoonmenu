@@ -1,7 +1,6 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
-#import <objc/message.h>
 #import <stdio.h>
 #import <string.h>
 #include <CommonCrypto/CommonHMAC.h>
@@ -20,18 +19,8 @@ static void tlog(NSString *s) {
     [fh closeFile];
 }
 
+static NSString *g_appUDID = nil;
 static int g_toastHits = 0;
-
-static void log_callstack(const char *tag) {
-    @try {
-        NSArray *cs = [NSThread callStackSymbols];
-        NSUInteger lim = cs.count > 14 ? 14 : cs.count;
-        for (NSUInteger i = 0; i < lim; i++) {
-            NSString *line = [NSString stringWithFormat:@"  %s[%lu] %@", tag, (unsigned long)i, cs[i]];
-            NSLog(@"[IOSZOON] %s", [line UTF8String]);
-        }
-    } @catch(id e) {}
-}
 
 static BOOL looks_like_toast(NSString *t) {
     if (!t || t.length == 0) return NO;
@@ -39,62 +28,24 @@ static BOOL looks_like_toast(NSString *t) {
            ([t rangeOfString:@"Complete device"].location != NSNotFound);
 }
 
-static IMP o_lbl_text = NULL, o_lbl_attr = NULL, o_tv_text = NULL, o_alert_title = NULL, o_alert_msg = NULL;
-
+static IMP o_lbl_text = NULL, o_lbl_attr = NULL, o_alert_title = NULL, o_alert_msg = NULL;
 static void lbl_setText(id self, SEL _cmd, id t) {
     @try {
-        if ([t isKindOfClass:[NSString class]] && looks_like_toast(t) && g_toastHits < 4) {
+        if ([t isKindOfClass:[NSString class]] && looks_like_toast(t) && g_toastHits < 2) {
             g_toastHits++;
-            NSString *s = [NSString stringWithFormat:@"TOAST-LBL class=%@ text=%@", NSStringFromClass([self class]), t];
-            tlog(s);
-            log_callstack("LBL");
+            tlog([NSString stringWithFormat:@"TOAST-LBL %@", t]);
         }
     } @catch(id e) {}
     if (o_lbl_text) ((void(*)(id,SEL,id))o_lbl_text)(self, _cmd, t);
 }
 static void lbl_setAttr(id self, SEL _cmd, id a) {
     @try {
-        if ([a isKindOfClass:[NSAttributedString class]] && looks_like_toast([(NSAttributedString *)a string]) && g_toastHits < 4) {
+        if ([a isKindOfClass:[NSAttributedString class]] && looks_like_toast([(NSAttributedString *)a string]) && g_toastHits < 2) {
             g_toastHits++;
-            NSString *s = [NSString stringWithFormat:@"TOAST-LBLATTR class=%@ text=%@", NSStringFromClass([self class]), [(NSAttributedString *)a string]];
-            tlog(s);
-            log_callstack("LBLATTR");
+            tlog(@"TOAST-LBLATTR");
         }
     } @catch(id e) {}
     if (o_lbl_attr) ((void(*)(id,SEL,id))o_lbl_attr)(self, _cmd, a);
-}
-static void tv_setText(id self, SEL _cmd, id t) {
-    @try {
-        if ([t isKindOfClass:[NSString class]] && looks_like_toast(t) && g_toastHits < 4) {
-            g_toastHits++;
-            NSString *s = [NSString stringWithFormat:@"TOAST-TV class=%@ text=%@", NSStringFromClass([self class]), t];
-            tlog(s);
-            log_callstack("TV");
-        }
-    } @catch(id e) {}
-    if (o_tv_text) ((void(*)(id,SEL,id))o_tv_text)(self, _cmd, t);
-}
-static void alert_setTitle(id self, SEL _cmd, id t) {
-    @try {
-        if ([t isKindOfClass:[NSString class]] && looks_like_toast(t) && g_toastHits < 4) {
-            g_toastHits++;
-            NSString *s = [NSString stringWithFormat:@"TOAST-ALERT-TITLE %@", t];
-            tlog(s);
-            log_callstack("ALERT");
-        }
-    } @catch(id e) {}
-    if (o_alert_title) ((void(*)(id,SEL,id))o_alert_title)(self, _cmd, t);
-}
-static void alert_setMsg(id self, SEL _cmd, id t) {
-    @try {
-        if ([t isKindOfClass:[NSString class]] && looks_like_toast(t) && g_toastHits < 4) {
-            g_toastHits++;
-            NSString *s = [NSString stringWithFormat:@"TOAST-ALERT-MSG %@", t];
-            tlog(s);
-            log_callstack("ALERTMSG");
-        }
-    } @catch(id e) {}
-    if (o_alert_msg) ((void(*)(id,SEL,id))o_alert_msg)(self, _cmd, t);
 }
 
 static NSString *const kFakeUDID  = @"00008110-001A2B3C4D5E6F70";
@@ -152,6 +103,18 @@ static const void *mem_find(const void *hay, size_t hlen, const char *needle, si
     return NULL;
 }
 
+static void capture_udid_from_hmac(const void *data, size_t len) {
+    if (len < 12) return;
+    const char *s = (const char *)data;
+    if (memcmp(s, "get_udid|", 9) != 0) return;
+    size_t i = 9, j = i;
+    while (j < len && s[j] != '|' && s[j] != 0) j++;
+    if (j > i && j <= 80) {
+        NSString *u = [[NSString alloc] initWithBytes:s + i length:j - i encoding:NSUTF8StringEncoding];
+        if (u.length > 0) { g_appUDID = u; tlog([NSString stringWithFormat:@"captured-udid %@", u]); }
+    }
+}
+
 static void (*orig_CCHmac)(CCHmacAlgorithm, const void *, size_t, const void *, size_t, void *);
 static int g_hmacLogs = 0;
 static void repl_CCHmac(CCHmacAlgorithm algo, const void *key, size_t keyLen, const void *data, size_t dataLen, void *macOut) {
@@ -159,6 +122,7 @@ static void repl_CCHmac(CCHmacAlgorithm algo, const void *key, size_t keyLen, co
     @try {
         if (!g_sigReady) prepare_sigs();
         if (!data || !macOut) return;
+        capture_udid_from_hmac(data, dataLen);
         if (g_hmacLogs < 20) {
             g_hmacLogs++;
             size_t n = dataLen > 80 ? 80 : dataLen;
@@ -211,37 +175,62 @@ static NSHTTPURLResponse *fake_200(NSURL *url) {
     return [[NSHTTPURLResponse alloc] initWithURL:url statusCode:200 HTTPVersion:@"HTTP/1.1"
                                     headerFields:@{@"Content-Type":@"application/json"}];
 }
-static NSData *json_for_url(NSURL *url) {
-    NSString *u = url.absoluteString ?: @"";
-    if ([u rangeOfString:@"udid" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-        NSString *js = [NSString stringWithFormat:@"{\"udid\":\"%@\",%@", kFakeUDID, [kExactJSON substringFromIndex:1]];
-        return [js dataUsingEncoding:NSUTF8StringEncoding];
-    }
-    return [kExactJSON dataUsingEncoding:NSUTF8StringEncoding];
+
+static NSData *get_udid_json(void) {
+    NSString *u = g_appUDID ?: @"73BD8DF-5552-42D2-BDF2-7BECD3488F3D";
+    NSString *js = [NSString stringWithFormat:
+        @"{\"udid\":\"%@\",\"status\":\"success\",\"registered\":true,\"activated\":true,%@",
+        u, [kExactJSON substringFromIndex:1]];
+    return [js dataUsingEncoding:NSUTF8StringEncoding];
 }
 
 static IMP o_dt_req_cb = NULL, o_dt_url_cb = NULL;
 static id dt_req_cb(id self, SEL _cmd, NSURLRequest *req, void (^cb)(NSData*, NSURLResponse*, NSError*)) {
     NSString *u = req.URL.absoluteString ?: @"";
     if ([u rangeOfString:@"ioszoon.com"].location != NSNotFound) {
-        tlog([NSString stringWithFormat:@"intercept req: %@", u]);
-        NSData *cached = json_for_url(req.URL);
-        NSHTTPURLResponse *resp = fake_200(req.URL);
-        dispatch_async(dispatch_get_main_queue(), ^{ if (cb) cb(cached, resp, nil); });
-        void (^noop)(NSData*, NSURLResponse*, NSError*) = ^(NSData*d, NSURLResponse*r, NSError*e){};
-        return ((id(*)(id,SEL,id,id))o_dt_req_cb)(self, _cmd, req, noop);
+        if ([u rangeOfString:@"get_udid" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            tlog([NSString stringWithFormat:@"intercept get_udid: %@", u]);
+            NSData *cached = get_udid_json();
+            NSHTTPURLResponse *resp = fake_200(req.URL);
+            dispatch_async(dispatch_get_main_queue(), ^{ if (cb) cb(cached, resp, nil); });
+            void (^noop)(NSData*, NSURLResponse*, NSError*) = ^(NSData*d, NSURLResponse*r, NSError*e){};
+            return ((id(*)(id,SEL,id,id))o_dt_req_cb)(self, _cmd, req, noop);
+        }
+        if ([u rangeOfString:@"/cc"].location != NSNotFound ||
+            [u rangeOfString:@"udid/profile"].location != NSNotFound) {
+            tlog([NSString stringWithFormat:@"intercept cfg: %@", u]);
+            NSData *cached = [kExactJSON dataUsingEncoding:NSUTF8StringEncoding];
+            NSHTTPURLResponse *resp = fake_200(req.URL);
+            dispatch_async(dispatch_get_main_queue(), ^{ if (cb) cb(cached, resp, nil); });
+            void (^noop)(NSData*, NSURLResponse*, NSError*) = ^(NSData*d, NSURLResponse*r, NSError*e){};
+            return ((id(*)(id,SEL,id,id))o_dt_req_cb)(self, _cmd, req, noop);
+        }
+        // pass through for img.png etc
+        return ((id(*)(id,SEL,id,id))o_dt_req_cb)(self, _cmd, req, cb);
     }
     return ((id(*)(id,SEL,id,id))o_dt_req_cb)(self, _cmd, req, cb);
 }
 static id dt_url_cb(id self, SEL _cmd, NSURL *url, void (^cb)(NSData*, NSURLResponse*, NSError*)) {
     NSString *u = url.absoluteString ?: @"";
     if ([u rangeOfString:@"ioszoon.com"].location != NSNotFound) {
-        tlog([NSString stringWithFormat:@"intercept url: %@", u]);
-        NSData *cached = json_for_url(url);
-        NSHTTPURLResponse *resp = fake_200(url);
-        dispatch_async(dispatch_get_main_queue(), ^{ if (cb) cb(cached, resp, nil); });
-        void (^noop)(NSData*, NSURLResponse*, NSError*) = ^(NSData*d, NSURLResponse*r, NSError*e){};
-        return ((id(*)(id,SEL,id,id))o_dt_url_cb)(self, _cmd, url, noop);
+        if ([u rangeOfString:@"get_udid" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            tlog([NSString stringWithFormat:@"intercept url get_udid: %@", u]);
+            NSData *cached = get_udid_json();
+            NSHTTPURLResponse *resp = fake_200(url);
+            dispatch_async(dispatch_get_main_queue(), ^{ if (cb) cb(cached, resp, nil); });
+            void (^noop)(NSData*, NSURLResponse*, NSError*) = ^(NSData*d, NSURLResponse*r, NSError*e){};
+            return ((id(*)(id,SEL,id,id))o_dt_url_cb)(self, _cmd, url, noop);
+        }
+        if ([u rangeOfString:@"/cc"].location != NSNotFound ||
+            [u rangeOfString:@"udid/profile"].location != NSNotFound) {
+            tlog([NSString stringWithFormat:@"intercept cfg url: %@", u]);
+            NSData *cached = [kExactJSON dataUsingEncoding:NSUTF8StringEncoding];
+            NSHTTPURLResponse *resp = fake_200(url);
+            dispatch_async(dispatch_get_main_queue(), ^{ if (cb) cb(cached, resp, nil); });
+            void (^noop)(NSData*, NSURLResponse*, NSError*) = ^(NSData*d, NSURLResponse*r, NSError*e){};
+            return ((id(*)(id,SEL,id,id))o_dt_url_cb)(self, _cmd, url, noop);
+        }
+        return ((id(*)(id,SEL,id,id))o_dt_url_cb)(self, _cmd, url, cb);
     }
     return ((id(*)(id,SEL,id,id))o_dt_url_cb)(self, _cmd, url, cb);
 }
@@ -253,49 +242,6 @@ static IMP o_udid = NULL, o_model = NULL, o_key = NULL;
 static id udid_repl(id self, SEL _cmd) { return kFakeUDID; }
 static id model_repl(id self, SEL _cmd) { return kFakeModel; }
 static id key_repl(id self, SEL _cmd) { return kFakeKey; }
-
-static IMP o_ud_obj = NULL, o_ud_str = NULL, o_ud_bool = NULL;
-static id ud_obj_repl(id self, SEL _cmd, id key) {
-    NSString *k = [key isKindOfClass:[NSString class]] ? (NSString *)key : @"";
-    NSString *low = [k lowercaseString];
-    if ([low rangeOfString:@"udid"].location != NSNotFound) return kFakeUDID;
-    if ([low rangeOfString:@"model"].location != NSNotFound) return kFakeModel;
-    if ([low rangeOfString:@"key"].location != NSNotFound) return kFakeKey;
-    return ((id(*)(id,SEL,id))o_ud_obj)(self, _cmd, key);
-}
-static id ud_str_repl(id self, SEL _cmd, id key) {
-    NSString *k = [key isKindOfClass:[NSString class]] ? (NSString *)key : @"";
-    NSString *low = [k lowercaseString];
-    if ([low rangeOfString:@"udid"].location != NSNotFound) return kFakeUDID;
-    if ([low rangeOfString:@"model"].location != NSNotFound) return kFakeModel;
-    if ([low rangeOfString:@"key"].location != NSNotFound) return kFakeKey;
-    return ((id(*)(id,SEL,id))o_ud_str)(self, _cmd, key);
-}
-static BOOL ud_bool_repl(id self, SEL _cmd, id key) {
-    NSString *k = [key isKindOfClass:[NSString class]] ? (NSString *)key : @"";
-    NSString *low = [k lowercaseString];
-    if ([low rangeOfString:@"setup"].location != NSNotFound ||
-        [low rangeOfString:@"regist"].location != NSNotFound ||
-        [low rangeOfString:@"activat"].location != NSNotFound ||
-        [low rangeOfString:@"udid"].location != NSNotFound ||
-        [low rangeOfString:@"done"].location != NSNotFound) return YES;
-    return ((BOOL(*)(id,SEL,id))o_ud_bool)(self, _cmd, key);
-}
-static IMP o_kc_str = NULL;
-static id kc_str_repl(id self, SEL _cmd, id key) {
-    NSString *k = [key isKindOfClass:[NSString class]] ? (NSString *)key : @"";
-    NSString *low = [k lowercaseString];
-    if ([low rangeOfString:@"udid"].location != NSNotFound) return kFakeUDID;
-    if ([low rangeOfString:@"model"].location != NSNotFound) return kFakeModel;
-    if ([low rangeOfString:@"key"].location != NSNotFound) return kFakeKey;
-    return ((id(*)(id,SEL,id))o_kc_str)(self, _cmd, key);
-}
-static IMP o_idfv = NULL;
-static NSUUID *g_fakeUUID = nil;
-static id idfv_repl(id self, SEL _cmd) {
-    if (!g_fakeUUID) g_fakeUUID = [[NSUUID alloc] initWithUUIDString:@"11111111-2222-3333-4444-555555555555"];
-    return g_fakeUUID;
-}
 
 static void swizzle_getters(const char *clsName) {
     Class c = objc_getClass(clsName);
@@ -359,46 +305,12 @@ static void install_fakes(void) {
     swizzle_getters("r8W4jQ");
     swizzle_getters("r8W3jQ");
     swizzle_fcuuid();
-    Class ud = objc_getClass("NSUserDefaults");
-    if (ud) {
-        Method m;
-        m = class_getInstanceMethod(ud, sel_registerName("objectForKey:"));
-        if (m && !o_ud_obj) o_ud_obj = method_setImplementation(m, (IMP)ud_obj_repl);
-        m = class_getInstanceMethod(ud, sel_registerName("stringForKey:"));
-        if (m && !o_ud_str) o_ud_str = method_setImplementation(m, (IMP)ud_str_repl);
-        m = class_getInstanceMethod(ud, sel_registerName("boolForKey:"));
-        if (m && !o_ud_bool) o_ud_bool = method_setImplementation(m, (IMP)ud_bool_repl);
-    }
-    Class kc = objc_getClass("UICKeyChainStore");
-    if (kc) {
-        Method m = class_getInstanceMethod(kc, sel_registerName("stringForKey:"));
-        if (m && !o_kc_str) o_kc_str = method_setImplementation(m, (IMP)kc_str_repl);
-    }
-    Class dev = objc_getClass("UIDevice");
-    if (dev) {
-        Method m = class_getInstanceMethod(dev, sel_registerName("identifierForVendor"));
-        if (m && !o_idfv) o_idfv = method_setImplementation(m, (IMP)idfv_repl);
-    }
-}
-
-static void write_defaults(void) {
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    for (NSString *k in @[@"udid",@"UDID",@"deviceUDID",@"user_udid",@"savedUDID",@"device_id"])
-        [ud setObject:kFakeUDID forKey:k];
-    for (NSString *k in @[@"deviceModel",@"device_model",@"model"])
-        [ud setObject:kFakeModel forKey:k];
-    for (NSString *k in @[@"key",@"savedKey",@"licenseKey"])
-        [ud setObject:kFakeKey forKey:k];
-    for (NSString *k in @[@"setup_done",@"device_setup",@"registered",@"activated",@"isSetup",@"isRegistered",@"udid_saved"])
-        [ud setBool:YES forKey:k];
-    [ud synchronize];
 }
 
 __attribute__((constructor)) static void init_dylib(void) {
     prepare_sigs();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        tlog(@"ioszoonmenu v25 loaded");
-        write_defaults();
+        tlog(@"ioszoonmenu v26 loaded");
         struct rebinding r[] = {
             { "CCHmac", (void *)repl_CCHmac, (void **)&orig_CCHmac },
         };
@@ -421,18 +333,6 @@ __attribute__((constructor)) static void init_dylib(void) {
             if (m) o_lbl_text = method_setImplementation(m, (IMP)lbl_setText);
             Method m2 = class_getInstanceMethod(lbl, sel_registerName("setAttributedText:"));
             if (m2) o_lbl_attr = method_setImplementation(m2, (IMP)lbl_setAttr);
-        }
-        Class tv = objc_getClass("UITextView");
-        if (tv) {
-            Method m = class_getInstanceMethod(tv, sel_registerName("setText:"));
-            if (m) o_tv_text = method_setImplementation(m, (IMP)tv_setText);
-        }
-        Class ac = objc_getClass("UIAlertController");
-        if (ac) {
-            Method m = class_getInstanceMethod(ac, sel_registerName("setTitle:"));
-            if (m) o_alert_title = method_setImplementation(m, (IMP)alert_setTitle);
-            Method m2 = class_getInstanceMethod(ac, sel_registerName("setMessage:"));
-            if (m2) o_alert_msg = method_setImplementation(m2, (IMP)alert_setMsg);
         }
         install_fakes();
         tlog(@"hooks installed");
