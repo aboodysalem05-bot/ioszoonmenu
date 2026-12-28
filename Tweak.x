@@ -29,7 +29,6 @@ static BOOL looks_like_toast(NSString *t) {
     return ([t rangeOfString:@"Device setup"].location != NSNotFound) ||
            ([t rangeOfString:@"Complete device"].location != NSNotFound);
 }
-
 static IMP o_lbl_text = NULL;
 static void lbl_setText(id self, SEL _cmd, id t) {
     @try {
@@ -105,7 +104,6 @@ static void capture_udid_from_hmac(const void *data, size_t len) {
         if (u.length > 0) { g_appUDID = u; tlog([NSString stringWithFormat:@"captured-udid %@", u]); }
     }
 }
-
 static void capture_sig_from_url(NSString *u) {
     @try {
         NSRange r = [u rangeOfString:@"sig="];
@@ -126,7 +124,7 @@ static void repl_CCHmac(CCHmacAlgorithm algo, const void *key, size_t keyLen, co
         if (!g_sigReady) prepare_sigs();
         if (!data || !macOut) return;
         capture_udid_from_hmac(data, dataLen);
-        if (g_hmacLogs < 15) {
+        if (g_hmacLogs < 12) {
             g_hmacLogs++;
             size_t n = dataLen > 60 ? 60 : dataLen;
             char tmp[61]; memcpy(tmp, data, n); tmp[n] = 0;
@@ -146,19 +144,15 @@ static void repl_CCHmac(CCHmacAlgorithm algo, const void *key, size_t keyLen, co
 static IMP o_json = NULL;
 static NSDictionary *g_cached = nil;
 static id json_repl(id self, SEL _cmd, NSData *data, NSJSONReadingOptions opt, NSError **err);
-
 static NSDictionary *load_cached(void) {
     if (g_cached) return g_cached;
     if (!o_json) return nil;
     NSData *cdata = [kExactJSON dataUsingEncoding:NSUTF8StringEncoding];
     NSError *cerr = nil;
-    id cd = ((id(*)(id, SEL, id, NSInteger, id *))o_json)(
-        [NSJSONSerialization class], @selector(JSONObjectWithData:options:error:),
-        cdata, 0, (id *)&cerr);
+    id cd = ((id(*)(id, SEL, id, NSInteger, id *))o_json)([NSJSONSerialization class], @selector(JSONObjectWithData:options:error:), cdata, 0, (id *)&cerr);
     if ([cd isKindOfClass:[NSDictionary class]]) { g_cached = (NSDictionary *)cd; return g_cached; }
     return nil;
 }
-
 static id json_repl(id self, SEL _cmd, NSData *data, NSJSONReadingOptions opt, NSError **err) {
     id res = ((id(*)(id, SEL, id, NSInteger, id *))o_json)(self, _cmd, data, (NSInteger)opt, (id *)err);
     @try {
@@ -175,69 +169,87 @@ static id json_repl(id self, SEL _cmd, NSData *data, NSJSONReadingOptions opt, N
 }
 
 static NSHTTPURLResponse *fake_200(NSURL *url) {
-    return [[NSHTTPURLResponse alloc] initWithURL:url statusCode:200 HTTPVersion:@"HTTP/1.1"
-                                    headerFields:@{@"Content-Type":@"application/json"}];
+    return [[NSHTTPURLResponse alloc] initWithURL:url statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{@"Content-Type":@"application/json"}];
 }
-
 static NSString *real_model_str(void) {
     @try { return [[UIDevice currentDevice] model] ?: @"iPad"; } @catch(id e) { return @"iPad"; }
 }
-
 static NSData *get_udid_json(void) {
     NSString *u = g_appUDID ?: @"73BD8DF-5552-42D2-BDF2-7BECD3488F3D";
     NSString *sig = g_lastUdidSig ?: @"";
     NSString *realModel = real_model_str();
-    NSString *base = kExactJSON;
-    base = [base stringByReplacingOccurrencesOfString:@"\"device_name\":\"iPad\"" withString:[NSString stringWithFormat:@"\"device_name\":\"%@\"", realModel]];
-    NSString *js = [NSString stringWithFormat:
-        @"{\"udid\":\"%@\",\"sig\":\"%@\",\"status\":\"success\",\"registered\":true,\"activated\":true,\"deviceModel\":\"%@\",\"key\":\"%@\",%@",
-        u, sig, realModel, kFakeKey, [base substringFromIndex:1]];
+    NSString *base = [kExactJSON stringByReplacingOccurrencesOfString:@"\"device_name\":\"iPad\"" withString:[NSString stringWithFormat:@"\"device_name\":\"%@\"", realModel]];
+    NSString *js = [NSString stringWithFormat:@"{\"udid\":\"%@\",\"sig\":\"%@\",\"status\":\"success\",\"registered\":true,\"activated\":true,\"deviceModel\":\"%@\",\"key\":\"%@\",%@",
+                     u, sig, realModel, kFakeKey, [base substringFromIndex:1]];
     return [js dataUsingEncoding:NSUTF8StringEncoding];
 }
 
-static void simulate_callback(void) {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        @try {
-            NSString *u = g_appUDID ?: @"73BD8DF-5552-42D2-BDF2-7BECD3488F3D";
-            NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
-            NSArray *types = info[@"CFBundleURLTypes"];
-            NSString *scheme = nil;
-            for (NSDictionary *t in types) {
-                NSArray *arr = t[@"CFBundleURLSchemes"];
-                if (arr.count) { scheme = arr[0]; break; }
-            }
-            if (!scheme) scheme = @"ioszoon";
-            NSString *s = [NSString stringWithFormat:@"%@://udid?udid=%@&deviceModel=%@&key=%@",
-                           scheme, u, real_model_str(), kFakeKey];
-            NSURL *cb = [NSURL URLWithString:s];
-            id del = [UIApplication sharedApplication].delegate;
-            SEL sel1 = @selector(application:openURL:options:);
-            if ([del respondsToSelector:sel1]) {
-                ((void(*)(id,SEL,id,id,id))objc_msgSend)(del, sel1, [UIApplication sharedApplication], cb, @{});
-                tlog([NSString stringWithFormat:@"simulated callback scheme=%@", scheme]);
-            } else {
-                SEL sel2 = @selector(application:openURL:);
-                if ([del respondsToSelector:sel2]) {
-                    ((BOOL(*)(id,SEL,id,id))objc_msgSend)(del, sel2, [UIApplication sharedApplication], cb);
-                    tlog(@"simulated callback old");
-                } else tlog(@"no openURL delegate");
-            }
-        } @catch(id e) { tlog([NSString stringWithFormat:@"callback err %@", e]); }
-    });
+static NSString *detect_scheme(void) {
+    @try {
+        NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
+        NSArray *types = info[@"CFBundleURLTypes"];
+        for (NSDictionary *t in types) {
+            NSArray *arr = t[@"CFBundleURLSchemes"];
+            if (arr.count) return arr[0];
+        }
+    } @catch(id e) {}
+    return @"ioszoon";
 }
 
-static NSData *png_1x1(void) {
-    static const unsigned char png[] = {
-        0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A,0x00,0x00,0x00,0x0D,0x49,0x48,0x44,0x52,
-        0x00,0x00,0x00,0x01,0x00,0x00,0x00,0x01,0x08,0x06,0x00,0x00,0x00,0x1F,0x15,0xC4,
-        0x89,0x00,0x00,0x00,0x0A,0x49,0x44,0x41,0x54,0x78,0x9C,0x63,0x00,0x01,0x00,0x00,
-        0x05,0x00,0x01,0x0D,0x0A,0x2D,0xB4,0x00,0x00,0x00,0x00,0x49,0x45,0x4E,0x44,0xAE,
-        0x42,0x60,0x82
-    };
-    return [NSData dataWithBytes:png length:sizeof(png)];
+static void fire_callback(NSString *overrideScheme) {
+    NSString *u = g_appUDID ?: @"73BD8DF-5552-42D2-BDF2-7BECD3488F3D";
+    NSString *scheme = overrideScheme ?: detect_scheme();
+    NSString *s = [NSString stringWithFormat:@"%@://udid?udid=%@&deviceModel=%@&key=%@",
+                   scheme, u, real_model_str(), kFakeKey];
+    NSURL *cb = [NSURL URLWithString:s];
+    tlog([NSString stringWithFormat:@"fire cb %@", s]);
+
+    // 1) AppDelegate
+    id del = [UIApplication sharedApplication].delegate;
+    SEL s1 = @selector(application:openURL:options:);
+    if ([del respondsToSelector:s1]) {
+        ((void(*)(id,SEL,id,id,id))objc_msgSend)(del, s1, [UIApplication sharedApplication], cb, @{});
+        tlog(@"cb->AppDelegate");
+        return;
+    }
+    SEL s2 = @selector(application:openURL:);
+    if ([del respondsToSelector:s2]) {
+        ((BOOL(*)(id,SEL,id,id))objc_msgSend)(del, s2, [UIApplication sharedApplication], cb);
+        tlog(@"cb->AppDelegate old");
+        return;
+    }
+    // 2) SceneDelegate
+    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+        id sd = sc.delegate;
+        SEL ss1 = @selector(scene:openURLContexts:);
+        if ([sd respondsToSelector:ss1]) {
+            UIOpenURLContext *ctx = [[UIOpenURLContext alloc] init];
+            // fallback — use KVC to set url if possible; skip
+            @try { [ctx setValue:cb forKey:@"URL"]; } @catch(id e) {}
+            NSSet *set = [NSSet setWithObject:ctx];
+            ((void(*)(id,SEL,id,id))objc_msgSend)(sd, ss1, sc, set);
+            tlog(@"cb->SceneDelegate");
+            return;
+        }
+        SEL ss2 = @selector(scene:openURLContexts:);
+        if (![sd respondsToSelector:ss2]) {
+            SEL ss3 = @selector(scene:continueUserActivity:);
+            if ([sd respondsToSelector:ss3]) tlog(@"Scene has continueUserActivity");
+        }
+    }
+    tlog(@"no delegate accepted cb");
 }
 
 static IMP o_dt_req_cb = NULL, o_dt_url_cb = NULL, o_conn_sync = NULL, o_conn_async = NULL;
+static NSData *png_1x1(void) {
+    static const unsigned char png[] = {
+        0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A,0x00,0x00,0x00,0x0D,0x49,0x48,0x44,0x52,
+        0x00,0x00,0x00,0x01,0x00,0x00,0x00,0x01,0x08,0x06,0x00,0x00,0x00,0x1F,0x15,0xC4,0x89,
+        0x00,0x00,0x00,0x0A,0x49,0x44,0x41,0x54,0x78,0x9C,0x63,0x00,0x01,0x00,0x00,0x05,0x00,
+        0x01,0x0D,0x0A,0x2D,0xB4,0x00,0x00,0x00,0x00,0x49,0x45,0x4E,0x44,0xAE,0x42,0x60,0x82
+    };
+    return [NSData dataWithBytes:png length:sizeof(png)];
+}
 static id handle_ioszoon_req(NSURLRequest *req, void (^cb)(NSData*, NSURLResponse*, NSError*), id orig_fn, id self, SEL _cmd) {
     NSString *u = req.URL.absoluteString ?: @"";
     capture_sig_from_url(u);
@@ -253,23 +265,18 @@ static id handle_ioszoon_req(NSURLRequest *req, void (^cb)(NSData*, NSURLRespons
         tlog(@"intercept get_udid");
         NSData *cached = get_udid_json();
         dispatch_async(dispatch_get_main_queue(), ^{ if (cb) cb(cached, resp, nil); });
-        simulate_callback();
         void (^noop)(NSData*, NSURLResponse*, NSError*) = ^(NSData*d, NSURLResponse*r, NSError*e){};
         return ((id(*)(id,SEL,id,id))orig_fn)(self, _cmd, req, noop);
     }
     tlog(@"intercept cfg");
     NSData *cached = [kExactJSON dataUsingEncoding:NSUTF8StringEncoding];
     dispatch_async(dispatch_get_main_queue(), ^{ if (cb) cb(cached, resp, nil); });
-    simulate_callback();
     void (^noop)(NSData*, NSURLResponse*, NSError*) = ^(NSData*d, NSURLResponse*r, NSError*e){};
     return ((id(*)(id,SEL,id,id))orig_fn)(self, _cmd, req, noop);
 }
-
 static id dt_req_cb(id self, SEL _cmd, NSURLRequest *req, void (^cb)(NSData*, NSURLResponse*, NSError*)) {
     NSString *u = req.URL.absoluteString ?: @"";
-    if ([u rangeOfString:@"ioszoon.com"].location != NSNotFound) {
-        return handle_ioszoon_req(req, cb, (id)o_dt_req_cb, self, _cmd);
-    }
+    if ([u rangeOfString:@"ioszoon.com"].location != NSNotFound) return handle_ioszoon_req(req, cb, (id)o_dt_req_cb, self, _cmd);
     return ((id(*)(id,SEL,id,id))o_dt_req_cb)(self, _cmd, req, cb);
 }
 static id dt_url_cb(id self, SEL _cmd, NSURL *url, void (^cb)(NSData*, NSURLResponse*, NSError*)) {
@@ -281,27 +288,42 @@ static id dt_url_cb(id self, SEL _cmd, NSURL *url, void (^cb)(NSData*, NSURLResp
     return ((id(*)(id,SEL,id,id))o_dt_url_cb)(self, _cmd, url, cb);
 }
 
-static id conn_sync_repl(id self, SEL _cmd, NSURLRequest *req, NSURLResponse **resp, NSError **err) {
-    NSString *u = req.URL.absoluteString ?: @"";
-    if ([u rangeOfString:@"ioszoon.com"].location != NSNotFound) {
-        tlog([NSString stringWithFormat:@"sync URL: %@", u]);
-        if (resp) *resp = fake_200(req.URL);
-        if ([u rangeOfString:@"get_udid"].location != NSNotFound) { simulate_callback(); return get_udid_json(); }
-        if ([u rangeOfString:@"img.png"].location != NSNotFound) return png_1x1();
-        return [kExactJSON dataUsingEncoding:NSUTF8StringEncoding];
-    }
-    return ((id(*)(id,SEL,id,id,id))o_conn_sync)(self, _cmd, req, resp, err);
-}
-static void conn_async_repl(id self, SEL _cmd, NSURLRequest *req, NSOperationQueue *q, void (^cb)(NSURLResponse*, NSData*, NSError*)) {
-    NSString *u = req.URL.absoluteString ?: @"";
-    if ([u rangeOfString:@"ioszoon.com"].location != NSNotFound) {
-        tlog([NSString stringWithFormat:@"async URL: %@", u]);
-        NSData *d = [u rangeOfString:@"get_udid"].location != NSNotFound ? get_udid_json() : [kExactJSON dataUsingEncoding:NSUTF8StringEncoding];
-        if ([u rangeOfString:@"get_udid"].location != NSNotFound) simulate_callback();
-        if (cb) cb(fake_200(req.URL), d, nil);
+static IMP o_openurl_opts = NULL, o_openurl_old = NULL;
+static void openurl_opts_repl(id self, SEL _cmd, NSURL *url, id options, void (^completion)(BOOL)) {
+    NSString *u = url.absoluteString ?: @"";
+    if ([u rangeOfString:@"ioszoon"].location != NSNotFound) {
+        tlog([NSString stringWithFormat:@"openURL(opts) intercepted: %@", u]);
+        if ([u rangeOfString:@"udid/profile"].location != NSNotFound) {
+            // البروفايل — نستخرج openurl param ونستدعيه
+            NSRange r = [u rangeOfString:@"openurl="];
+            NSString *scheme = detect_scheme();
+            if (r.location != NSNotFound) {
+                NSString *rest = [u substringFromIndex:r.location + 8];
+                NSRange amp = [rest rangeOfString:@"&"];
+                if (amp.location != NSNotFound) rest = [rest substringToIndex:amp.location];
+                NSRange col = [rest rangeOfString:@"://"];
+                if (col.location != NSNotFound) scheme = [rest substringToIndex:col.location];
+            }
+            if (completion) completion(YES);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                fire_callback(scheme);
+            });
+            return;
+        }
+        if (completion) completion(YES);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ fire_callback(nil); });
         return;
     }
-    ((void(*)(id,SEL,id,id,id))o_conn_async)(self, _cmd, req, q, cb);
+    ((void(*)(id,SEL,id,id,id))o_openurl_opts)(self, _cmd, url, options, completion);
+}
+static BOOL openurl_old_repl(id self, SEL _cmd, NSURL *url) {
+    NSString *u = url.absoluteString ?: @"";
+    if ([u rangeOfString:@"ioszoon"].location != NSNotFound) {
+        tlog([NSString stringWithFormat:@"openURL(old): %@", u]);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ fire_callback(nil); });
+        return YES;
+    }
+    return ((BOOL(*)(id,SEL,id))o_openurl_old)(self, _cmd, url);
 }
 
 static id ret_udid(id self, SEL _cmd) { return g_appUDID ?: @"73BD8DF-5552-42D2-BDF2-7BECD3488F3D"; }
@@ -311,7 +333,6 @@ static IMP o_udid = NULL, o_model = NULL, o_key = NULL;
 static id udid_repl(id self, SEL _cmd) { return g_appUDID ?: @"73BD8DF-5552-42D2-BDF2-7BECD3488F3D"; }
 static id model_repl(id self, SEL _cmd) { return real_model_str(); }
 static id key_repl(id self, SEL _cmd) { return kFakeKey; }
-
 static void swizzle_getters(const char *clsName) {
     Class c = objc_getClass(clsName);
     if (!c) return;
@@ -329,27 +350,6 @@ static void swizzle_getters(const char *clsName) {
         if (repl) method_setImplementation(list[i], repl);
     }
     free(list);
-}
-
-static IMP o_openurl_opts = NULL, o_openurl_old = NULL;
-static void openurl_opts_repl(id self, SEL _cmd, NSURL *url, id options, void (^completion)(BOOL)) {
-    NSString *u = url.absoluteString ?: @"";
-    if ([u rangeOfString:@"ioszoon"].location != NSNotFound) {
-        tlog([NSString stringWithFormat:@"blocked openURL: %@", u]);
-        if (completion) completion(YES);
-        simulate_callback();
-        return;
-    }
-    ((void(*)(id,SEL,id,id,id))o_openurl_opts)(self, _cmd, url, options, completion);
-}
-static BOOL openurl_old_repl(id self, SEL _cmd, NSURL *url) {
-    NSString *u = url.absoluteString ?: @"";
-    if ([u rangeOfString:@"ioszoon"].location != NSNotFound) {
-        tlog([NSString stringWithFormat:@"blocked openURL old: %@", u]);
-        simulate_callback();
-        return YES;
-    }
-    return ((BOOL(*)(id,SEL,id))o_openurl_old)(self, _cmd, url);
 }
 
 static void install_fakes(void) {
@@ -370,10 +370,9 @@ static void install_fakes(void) {
 __attribute__((constructor)) static void init_dylib(void) {
     prepare_sigs();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        tlog(@"ioszoonmenu v31 loaded");
-        struct rebinding r[] = {
-            { "CCHmac", (void *)repl_CCHmac, (void **)&orig_CCHmac },
-        };
+        tlog(@"ioszoonmenu v32 loaded");
+        tlog([NSString stringWithFormat:@"scheme detected: %@", detect_scheme()]);
+        struct rebinding r[] = { { "CCHmac", (void *)repl_CCHmac, (void **)&orig_CCHmac } };
         rebind_symbols(r, 1);
         Class jc = objc_getClass("NSJSONSerialization");
         if (jc) {
@@ -386,13 +385,6 @@ __attribute__((constructor)) static void init_dylib(void) {
             if (m1) o_dt_req_cb = method_setImplementation(m1, (IMP)dt_req_cb);
             Method m2 = class_getInstanceMethod(ns, sel_registerName("dataTaskWithURL:completionHandler:"));
             if (m2) o_dt_url_cb = method_setImplementation(m2, (IMP)dt_url_cb);
-        }
-        Class nc = objc_getClass("NSURLConnection");
-        if (nc) {
-            Method m1 = class_getClassMethod(nc, sel_registerName("sendSynchronousRequest:returningResponse:error:"));
-            if (m1) o_conn_sync = method_setImplementation(m1, (IMP)conn_sync_repl);
-            Method m2 = class_getClassMethod(nc, sel_registerName("sendAsynchronousRequest:queue:completionHandler:"));
-            if (m2) o_conn_async = method_setImplementation(m2, (IMP)conn_async_repl);
         }
         Class app = objc_getClass("UIApplication");
         if (app) {
