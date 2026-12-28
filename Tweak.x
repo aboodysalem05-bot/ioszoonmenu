@@ -20,6 +20,7 @@ static void tlog(NSString *s) {
 }
 
 static NSString *g_appUDID = nil;
+static NSString *g_lastUdidSig = nil;
 static int g_toastHits = 0;
 
 static BOOL looks_like_toast(NSString *t) {
@@ -28,24 +29,15 @@ static BOOL looks_like_toast(NSString *t) {
            ([t rangeOfString:@"Complete device"].location != NSNotFound);
 }
 
-static IMP o_lbl_text = NULL, o_lbl_attr = NULL, o_alert_title = NULL, o_alert_msg = NULL;
+static IMP o_lbl_text = NULL;
 static void lbl_setText(id self, SEL _cmd, id t) {
     @try {
-        if ([t isKindOfClass:[NSString class]] && looks_like_toast(t) && g_toastHits < 2) {
+        if ([t isKindOfClass:[NSString class]] && looks_like_toast(t) && g_toastHits < 3) {
             g_toastHits++;
             tlog([NSString stringWithFormat:@"TOAST-LBL %@", t]);
         }
     } @catch(id e) {}
     if (o_lbl_text) ((void(*)(id,SEL,id))o_lbl_text)(self, _cmd, t);
-}
-static void lbl_setAttr(id self, SEL _cmd, id a) {
-    @try {
-        if ([a isKindOfClass:[NSAttributedString class]] && looks_like_toast([(NSAttributedString *)a string]) && g_toastHits < 2) {
-            g_toastHits++;
-            tlog(@"TOAST-LBLATTR");
-        }
-    } @catch(id e) {}
-    if (o_lbl_attr) ((void(*)(id,SEL,id))o_lbl_attr)(self, _cmd, a);
 }
 
 static NSString *const kFakeUDID  = @"00008110-001A2B3C4D5E6F70";
@@ -115,6 +107,18 @@ static void capture_udid_from_hmac(const void *data, size_t len) {
     }
 }
 
+static void capture_sig_from_url(NSString *u) {
+    @try {
+        NSRange r = [u rangeOfString:@"sig="];
+        if (r.location != NSNotFound) {
+            NSString *rest = [u substringFromIndex:r.location + 4];
+            NSRange amp = [rest rangeOfString:@"&"];
+            if (amp.location != NSNotFound) rest = [rest substringToIndex:amp.location];
+            if (rest.length > 8) { g_lastUdidSig = rest; tlog([NSString stringWithFormat:@"captured-sig %@", rest]); }
+        }
+    } @catch(id e) {}
+}
+
 static void (*orig_CCHmac)(CCHmacAlgorithm, const void *, size_t, const void *, size_t, void *);
 static int g_hmacLogs = 0;
 static void repl_CCHmac(CCHmacAlgorithm algo, const void *key, size_t keyLen, const void *data, size_t dataLen, void *macOut) {
@@ -123,7 +127,7 @@ static void repl_CCHmac(CCHmacAlgorithm algo, const void *key, size_t keyLen, co
         if (!g_sigReady) prepare_sigs();
         if (!data || !macOut) return;
         capture_udid_from_hmac(data, dataLen);
-        if (g_hmacLogs < 20) {
+        if (g_hmacLogs < 15) {
             g_hmacLogs++;
             size_t n = dataLen > 80 ? 80 : dataLen;
             char tmp[81]; memcpy(tmp, data, n); tmp[n] = 0;
@@ -178,9 +182,11 @@ static NSHTTPURLResponse *fake_200(NSURL *url) {
 
 static NSData *get_udid_json(void) {
     NSString *u = g_appUDID ?: @"73BD8DF-5552-42D2-BDF2-7BECD3488F3D";
+    NSString *sig = g_lastUdidSig ?: @"";
     NSString *js = [NSString stringWithFormat:
-        @"{\"udid\":\"%@\",\"status\":\"success\",\"registered\":true,\"activated\":true,%@",
-        u, [kExactJSON substringFromIndex:1]];
+        @"{\"udid\":\"%@\",\"sig\":\"%@\",\"status\":\"success\",\"registered\":true,\"activated\":true,\"deviceModel\":\"%@\",\"key\":\"%@\",%@",
+        u, sig, kFakeModel, kFakeKey, [kExactJSON substringFromIndex:1]];
+    tlog([NSString stringWithFormat:@"get_udid reply len=%lu", (unsigned long)js.length]);
     return [js dataUsingEncoding:NSUTF8StringEncoding];
 }
 
@@ -188,6 +194,7 @@ static IMP o_dt_req_cb = NULL, o_dt_url_cb = NULL;
 static id dt_req_cb(id self, SEL _cmd, NSURLRequest *req, void (^cb)(NSData*, NSURLResponse*, NSError*)) {
     NSString *u = req.URL.absoluteString ?: @"";
     if ([u rangeOfString:@"ioszoon.com"].location != NSNotFound) {
+        capture_sig_from_url(u);
         if ([u rangeOfString:@"get_udid" options:NSCaseInsensitiveSearch].location != NSNotFound) {
             tlog([NSString stringWithFormat:@"intercept get_udid: %@", u]);
             NSData *cached = get_udid_json();
@@ -205,7 +212,6 @@ static id dt_req_cb(id self, SEL _cmd, NSURLRequest *req, void (^cb)(NSData*, NS
             void (^noop)(NSData*, NSURLResponse*, NSError*) = ^(NSData*d, NSURLResponse*r, NSError*e){};
             return ((id(*)(id,SEL,id,id))o_dt_req_cb)(self, _cmd, req, noop);
         }
-        // pass through for img.png etc
         return ((id(*)(id,SEL,id,id))o_dt_req_cb)(self, _cmd, req, cb);
     }
     return ((id(*)(id,SEL,id,id))o_dt_req_cb)(self, _cmd, req, cb);
@@ -213,6 +219,7 @@ static id dt_req_cb(id self, SEL _cmd, NSURLRequest *req, void (^cb)(NSData*, NS
 static id dt_url_cb(id self, SEL _cmd, NSURL *url, void (^cb)(NSData*, NSURLResponse*, NSError*)) {
     NSString *u = url.absoluteString ?: @"";
     if ([u rangeOfString:@"ioszoon.com"].location != NSNotFound) {
+        capture_sig_from_url(u);
         if ([u rangeOfString:@"get_udid" options:NSCaseInsensitiveSearch].location != NSNotFound) {
             tlog([NSString stringWithFormat:@"intercept url get_udid: %@", u]);
             NSData *cached = get_udid_json();
@@ -310,7 +317,7 @@ static void install_fakes(void) {
 __attribute__((constructor)) static void init_dylib(void) {
     prepare_sigs();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        tlog(@"ioszoonmenu v26 loaded");
+        tlog(@"ioszoonmenu v27 loaded");
         struct rebinding r[] = {
             { "CCHmac", (void *)repl_CCHmac, (void **)&orig_CCHmac },
         };
@@ -331,8 +338,6 @@ __attribute__((constructor)) static void init_dylib(void) {
         if (lbl) {
             Method m = class_getInstanceMethod(lbl, sel_registerName("setText:"));
             if (m) o_lbl_text = method_setImplementation(m, (IMP)lbl_setText);
-            Method m2 = class_getInstanceMethod(lbl, sel_registerName("setAttributedText:"));
-            if (m2) o_lbl_attr = method_setImplementation(m2, (IMP)lbl_setAttr);
         }
         install_fakes();
         tlog(@"hooks installed");
