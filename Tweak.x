@@ -196,80 +196,101 @@ static NSString *detect_scheme(void) {
     return @"ioszoon";
 }
 
-static id create_urL_context(NSURL *url) {
+static IMP o_openurl_opts = NULL, o_openurl_old = NULL;
+
+static id create_url_context(NSURL *url) {
     Class ctxClass = objc_getClass("UIOpenURLContext");
     if (!ctxClass) return nil;
     id ctx = class_createInstance(ctxClass, 0);
     if (!ctx) return nil;
     Ivar iv = class_getInstanceVariable(ctxClass, "_URL");
     if (!iv) iv = class_getInstanceVariable(ctxClass, "_url");
-    if (iv) {
-        object_setIvar(ctx, iv, url);
-        return ctx;
-    }
+    if (iv) { object_setIvar(ctx, iv, url); return ctx; }
     @try { [ctx setValue:url forKey:@"URL"]; return ctx; } @catch(id e) {}
     return nil;
 }
 
-static IMP o_openurl_opts = NULL, o_openurl_old = NULL;
+static void dump_scenes(void) {
+    @try {
+        NSSet *scenes = [UIApplication sharedApplication].connectedScenes;
+        tlog([NSString stringWithFormat:@"scenes.count=%lu", (unsigned long)scenes.count]);
+        for (UIScene *sc in scenes) {
+            tlog([NSString stringWithFormat:@"scene cls=%@ state=%ld", NSStringFromClass([sc class]), (long)sc.activationState]);
+            id sd = sc.delegate;
+            if (sd) {
+                tlog([NSString stringWithFormat:@"  delegate=%@", NSStringFromClass([sd class])]);
+                tlog([NSString stringWithFormat:@"  r_openURLContexts=%d", [sd respondsToSelector:@selector(scene:openURLContexts:)]]);
+                tlog([NSString stringWithFormat:@"  r_continueUserActivity=%d", [sd respondsToSelector:@selector(scene:continueUserActivity:)]]);
+                tlog([NSString stringWithFormat:@"  r_willConnect=%d", [sd respondsToSelector:@selector(scene:willConnectToSession:options:)]]);
+            } else {
+                tlog(@"  delegate=nil");
+            }
+            UIWindow *w = nil;
+            if ([sc isKindOfClass:[UIWindowScene class]]) {
+                UIWindowScene *ws = (UIWindowScene *)sc;
+                for (UIWindow *win in ws.windows) { w = win; break; }
+                if (w) tlog([NSString stringWithFormat:@"  rootVC=%@", w.rootViewController ? NSStringFromClass([w.rootViewController class]) : @"nil"]);
+            }
+        }
+    } @catch(id e) { tlog([NSString stringWithFormat:@"scenes err %@", e]); }
+}
 
 static void fire_callback(NSString *scheme) {
     NSString *udid = g_appUDID ?: @"73BD8DF-5552-42D2-BDF2-7BECD3488F3D";
     NSString *model = real_model_str();
-    
+    dump_scenes();
+
     id del = [UIApplication sharedApplication].delegate;
-    tlog([NSString stringWithFormat:@"app delegate=%@", del ? NSStringFromClass([del class]) : @"nil"]);
-    
+    tlog([NSString stringWithFormat:@"delegate=%@ r_opts=%d r_old=%d",
+          del ? NSStringFromClass([del class]) : @"nil",
+          [del respondsToSelector:@selector(application:openURL:options:)],
+          [del respondsToSelector:@selector(application:openURL:)]]);
+
     NSArray *formats = @[
         [NSString stringWithFormat:@"%@://udid?udid=%@&deviceModel=%@", scheme, udid, model],
         [NSString stringWithFormat:@"%@://?udid=%@&deviceModel=%@", scheme, udid, model],
-        [NSString stringWithFormat:@"%@://%@", scheme, udid],
     ];
-    
+
     for (NSUInteger i = 0; i < formats.count; i++) {
         NSString *s = formats[i];
         NSURL *cb = [NSURL URLWithString:s];
         tlog([NSString stringWithFormat:@"try cb[%lu]: %@", (unsigned long)i, s]);
-        
-        // 1) AppDelegate
+
         if (del && [del respondsToSelector:@selector(application:openURL:options:)]) {
             ((void(*)(id,SEL,id,id,id))objc_msgSend)(del, @selector(application:openURL:options:), [UIApplication sharedApplication], cb, @{});
-            tlog([NSString stringWithFormat:@"cb[%lu]->AppDelegate(opts)", (unsigned long)i]);
+            tlog(@"cb->AppDelegate(opts)");
             return;
         }
         if (del && [del respondsToSelector:@selector(application:openURL:)]) {
             ((BOOL(*)(id,SEL,id,id))objc_msgSend)(del, @selector(application:openURL:), [UIApplication sharedApplication], cb);
-            tlog([NSString stringWithFormat:@"cb[%lu]->AppDelegate", (unsigned long)i]);
+            tlog(@"cb->AppDelegate");
             return;
         }
-        
-        // 2) SceneDelegate
         for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
             id sd = sc.delegate;
             if (!sd) continue;
-            tlog([NSString stringWithFormat:@"scene delegate=%@", NSStringFromClass([sd class])]);
             if ([sd respondsToSelector:@selector(scene:openURLContexts:)]) {
-                id ctx = create_urL_context(cb);
+                id ctx = create_url_context(cb);
+                tlog([NSString stringWithFormat:@"ctx=%p", ctx]);
                 if (ctx) {
                     NSSet *set = [NSSet setWithObject:ctx];
                     ((void(*)(id,SEL,id,id))objc_msgSend)(sd, @selector(scene:openURLContexts:), sc, set);
-                    tlog([NSString stringWithFormat:@"cb[%lu]->SceneDelegate openURLContexts", (unsigned long)i]);
+                    tlog(@"cb->SceneDelegate(openURLContexts)");
                     return;
                 }
             }
         }
     }
-    
-    // 3) fallback — call original openURL (system routes to app)
+
     for (NSUInteger i = 0; i < formats.count; i++) {
         NSString *s = formats[i];
         NSURL *cb = [NSURL URLWithString:s];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((0.3 * (i + 1)) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             tlog([NSString stringWithFormat:@"system openURL[%lu]: %@", (unsigned long)i, s]);
-            ((void(*)(id,SEL,id,id,id))o_openurl_opts)([UIApplication sharedApplication], @selector(openURL:options:completionHandler:), cb, @{}, nil);
+            ((void(*)(id,SEL,id,id,id))o_openurl_opts)([UIApplication sharedApplication], @selector(openURL:options:completionHandler:), cb, @{}, ^(BOOL ok){ tlog([NSString stringWithFormat:@"openURL[%lu] done ok=%d", (unsigned long)i, ok]); });
         });
     }
-    tlog(@"no direct delegate accepted — fired system openURL");
+    tlog(@"fired system openURL (fallback)");
 }
 
 static IMP o_dt_req_cb = NULL, o_dt_url_cb = NULL;
@@ -400,7 +421,7 @@ static void install_fakes(void) {
 __attribute__((constructor)) static void init_dylib(void) {
     prepare_sigs();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        tlog(@"ioszoonmenu v33 loaded");
+        tlog(@"ioszoonmenu v34 loaded");
         tlog([NSString stringWithFormat:@"scheme detected: %@", detect_scheme()]);
         struct rebinding r[] = { { "CCHmac", (void *)repl_CCHmac, (void **)&orig_CCHmac } };
         rebind_symbols(r, 1);
