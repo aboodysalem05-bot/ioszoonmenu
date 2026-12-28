@@ -204,7 +204,6 @@ static void fire_callback(NSString *overrideScheme) {
     NSURL *cb = [NSURL URLWithString:s];
     tlog([NSString stringWithFormat:@"fire cb %@", s]);
 
-    // 1) AppDelegate
     id del = [UIApplication sharedApplication].delegate;
     SEL s1 = @selector(application:openURL:options:);
     if ([del respondsToSelector:s1]) {
@@ -218,29 +217,16 @@ static void fire_callback(NSString *overrideScheme) {
         tlog(@"cb->AppDelegate old");
         return;
     }
-    // 2) SceneDelegate
-    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
-        id sd = sc.delegate;
-        SEL ss1 = @selector(scene:openURLContexts:);
-        if ([sd respondsToSelector:ss1]) {
-            UIOpenURLContext *ctx = [[UIOpenURLContext alloc] init];
-            // fallback — use KVC to set url if possible; skip
-            @try { [ctx setValue:cb forKey:@"URL"]; } @catch(id e) {}
-            NSSet *set = [NSSet setWithObject:ctx];
-            ((void(*)(id,SEL,id,id))objc_msgSend)(sd, ss1, sc, set);
-            tlog(@"cb->SceneDelegate");
-            return;
+    @try {
+        for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+            id sd = sc.delegate;
+            if ([sd respondsToSelector:@selector(scene:continueUserActivity:)]) tlog(@"scene has continueUserActivity");
         }
-        SEL ss2 = @selector(scene:openURLContexts:);
-        if (![sd respondsToSelector:ss2]) {
-            SEL ss3 = @selector(scene:continueUserActivity:);
-            if ([sd respondsToSelector:ss3]) tlog(@"Scene has continueUserActivity");
-        }
-    }
+    } @catch(id e) {}
     tlog(@"no delegate accepted cb");
 }
 
-static IMP o_dt_req_cb = NULL, o_dt_url_cb = NULL, o_conn_sync = NULL, o_conn_async = NULL;
+static IMP o_dt_req_cb = NULL, o_dt_url_cb = NULL;
 static NSData *png_1x1(void) {
     static const unsigned char png[] = {
         0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A,0x00,0x00,0x00,0x0D,0x49,0x48,0x44,0x52,
@@ -294,7 +280,6 @@ static void openurl_opts_repl(id self, SEL _cmd, NSURL *url, id options, void (^
     if ([u rangeOfString:@"ioszoon"].location != NSNotFound) {
         tlog([NSString stringWithFormat:@"openURL(opts) intercepted: %@", u]);
         if ([u rangeOfString:@"udid/profile"].location != NSNotFound) {
-            // البروفايل — نستخرج openurl param ونستدعيه
             NSRange r = [u rangeOfString:@"openurl="];
             NSString *scheme = detect_scheme();
             if (r.location != NSNotFound) {
@@ -370,7 +355,7 @@ static void install_fakes(void) {
 __attribute__((constructor)) static void init_dylib(void) {
     prepare_sigs();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        tlog(@"ioszoonmenu v32 loaded");
+        tlog(@"ioszoonmenu v32b loaded");
         tlog([NSString stringWithFormat:@"scheme detected: %@", detect_scheme()]);
         struct rebinding r[] = { { "CCHmac", (void *)repl_CCHmac, (void **)&orig_CCHmac } };
         rebind_symbols(r, 1);
