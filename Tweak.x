@@ -151,6 +151,7 @@ static id json_repl(id self, SEL _cmd, NSData *data, NSJSONReadingOptions opt, N
     @try {
         if ([res isKindOfClass:[NSDictionary class]]) {
             NSDictionary *d = (NSDictionary *)res;
+            if (d[@"udid"] != nil) { return res; }
             if (d[@"srv_sig"] != nil || d[@"debname"] != nil || d[@"login_text"] != nil) {
                 tlog(@"json hit");
                 NSDictionary *cached = load_cached();
@@ -196,7 +197,6 @@ static id dt_req_cb(id self, SEL _cmd, NSURLRequest *req, void (^cb)(NSData*, NS
             void (^noop)(NSData*, NSURLResponse*, NSError*) = ^(NSData*d, NSURLResponse*r, NSError*e){};
             return ((id(*)(id,SEL,id,id))o_dt_req_cb)(self, _cmd, req, noop);
         }
-        // unknown ioszoon endpoint: respond generic success with udid
         NSData *cached = get_udid_json();
         NSHTTPURLResponse *resp = fake_200(req.URL);
         dispatch_async(dispatch_get_main_queue(), ^{ if (cb) cb(cached, resp, nil); });
@@ -308,7 +308,7 @@ static void install_fakes(void) {
 
 __attribute__((constructor)) static void init_dylib(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        tlog(@"ioszoonmenu v29 loaded");
+        tlog(@"ioszoonmenu v30 loaded");
         struct rebinding r[] = {
             { "CCHmac", (void *)repl_CCHmac, (void **)&orig_CCHmac },
         };
