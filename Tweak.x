@@ -114,9 +114,16 @@ static void capture_sig_from_url(NSString *u) {
             NSString *rest = [u substringFromIndex:r.location + 4];
             NSRange amp = [rest rangeOfString:@"&"];
             if (amp.location != NSNotFound) rest = [rest substringToIndex:amp.location];
-            if (rest.length > 8) { g_lastUdidSig = rest; tlog([NSString stringWithFormat:@"captured-sig %@", rest]); }
+            if (rest.length > 8) { g_lastUdidSig = rest; }
         }
     } @catch(id e) {}
+}
+
+static NSString *hexstr(const void *buf, size_t n) {
+    NSMutableString *s = [NSMutableString stringWithCapacity:n*2];
+    const unsigned char *b = (const unsigned char *)buf;
+    for (size_t i = 0; i < n; i++) [s appendFormat:@"%02x", b[i]];
+    return s;
 }
 
 static void (*orig_CCHmac)(CCHmacAlgorithm, const void *, size_t, const void *, size_t, void *);
@@ -129,10 +136,13 @@ static void repl_CCHmac(CCHmacAlgorithm algo, const void *key, size_t keyLen, co
         capture_udid_from_hmac(data, dataLen);
         if (g_hmacLogs < 15) {
             g_hmacLogs++;
-            size_t n = dataLen > 80 ? 80 : dataLen;
-            char tmp[81]; memcpy(tmp, data, n); tmp[n] = 0;
+            NSString *kh = hexstr(key, keyLen > 64 ? 64 : keyLen);
+            size_t n = dataLen > 60 ? 60 : dataLen;
+            char tmp[61]; memcpy(tmp, data, n); tmp[n] = 0;
             for (size_t i = 0; i < n; i++) if (tmp[i] < 32 || tmp[i] > 126) tmp[i] = '.';
-            tlog([NSString stringWithFormat:@"hmac#%d len=%zu data=%s", g_hmacLogs, dataLen, tmp]);
+            NSString *oh = hexstr(macOut, 32);
+            tlog([NSString stringWithFormat:@"hmac#%d algo=%d klen=%zu key=%@ data=%s out=%@",
+                  g_hmacLogs, (int)algo, keyLen, kh, tmp, oh]);
         }
         int isSrv = (dataLen > 3 && memcmp(data, "ok|", 3) == 0) ||
                     (dataLen > 6 && memcmp(data, "error|", 6) == 0) ||
@@ -186,7 +196,6 @@ static NSData *get_udid_json(void) {
     NSString *js = [NSString stringWithFormat:
         @"{\"udid\":\"%@\",\"sig\":\"%@\",\"status\":\"success\",\"registered\":true,\"activated\":true,\"deviceModel\":\"%@\",\"key\":\"%@\",%@",
         u, sig, kFakeModel, kFakeKey, [kExactJSON substringFromIndex:1]];
-    tlog([NSString stringWithFormat:@"get_udid reply len=%lu", (unsigned long)js.length]);
     return [js dataUsingEncoding:NSUTF8StringEncoding];
 }
 
@@ -196,7 +205,7 @@ static id dt_req_cb(id self, SEL _cmd, NSURLRequest *req, void (^cb)(NSData*, NS
     if ([u rangeOfString:@"ioszoon.com"].location != NSNotFound) {
         capture_sig_from_url(u);
         if ([u rangeOfString:@"get_udid" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-            tlog([NSString stringWithFormat:@"intercept get_udid: %@", u]);
+            tlog(@"intercept get_udid");
             NSData *cached = get_udid_json();
             NSHTTPURLResponse *resp = fake_200(req.URL);
             dispatch_async(dispatch_get_main_queue(), ^{ if (cb) cb(cached, resp, nil); });
@@ -205,7 +214,7 @@ static id dt_req_cb(id self, SEL _cmd, NSURLRequest *req, void (^cb)(NSData*, NS
         }
         if ([u rangeOfString:@"/cc"].location != NSNotFound ||
             [u rangeOfString:@"udid/profile"].location != NSNotFound) {
-            tlog([NSString stringWithFormat:@"intercept cfg: %@", u]);
+            tlog(@"intercept cfg");
             NSData *cached = [kExactJSON dataUsingEncoding:NSUTF8StringEncoding];
             NSHTTPURLResponse *resp = fake_200(req.URL);
             dispatch_async(dispatch_get_main_queue(), ^{ if (cb) cb(cached, resp, nil); });
@@ -221,7 +230,7 @@ static id dt_url_cb(id self, SEL _cmd, NSURL *url, void (^cb)(NSData*, NSURLResp
     if ([u rangeOfString:@"ioszoon.com"].location != NSNotFound) {
         capture_sig_from_url(u);
         if ([u rangeOfString:@"get_udid" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-            tlog([NSString stringWithFormat:@"intercept url get_udid: %@", u]);
+            tlog(@"intercept url get_udid");
             NSData *cached = get_udid_json();
             NSHTTPURLResponse *resp = fake_200(url);
             dispatch_async(dispatch_get_main_queue(), ^{ if (cb) cb(cached, resp, nil); });
@@ -230,7 +239,7 @@ static id dt_url_cb(id self, SEL _cmd, NSURL *url, void (^cb)(NSData*, NSURLResp
         }
         if ([u rangeOfString:@"/cc"].location != NSNotFound ||
             [u rangeOfString:@"udid/profile"].location != NSNotFound) {
-            tlog([NSString stringWithFormat:@"intercept cfg url: %@", u]);
+            tlog(@"intercept cfg url");
             NSData *cached = [kExactJSON dataUsingEncoding:NSUTF8StringEncoding];
             NSHTTPURLResponse *resp = fake_200(url);
             dispatch_async(dispatch_get_main_queue(), ^{ if (cb) cb(cached, resp, nil); });
@@ -317,7 +326,7 @@ static void install_fakes(void) {
 __attribute__((constructor)) static void init_dylib(void) {
     prepare_sigs();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        tlog(@"ioszoonmenu v27 loaded");
+        tlog(@"ioszoonmenu v28 loaded");
         struct rebinding r[] = {
             { "CCHmac", (void *)repl_CCHmac, (void **)&orig_CCHmac },
         };
