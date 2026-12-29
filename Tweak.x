@@ -52,7 +52,6 @@ static NSString *detect_scheme(void) {
     } @catch(id e) {}
     return @"fb1979447509033428";
 }
-
 static NSString *real_model(void) {
     @try { return [[UIDevice currentDevice] model] ?: @"iPad"; } @catch(id e) { return @"iPad"; }
 }
@@ -63,23 +62,10 @@ static void deliver_callback(NSString *scheme) {
                        scheme, udid, real_model(), kFakeKey];
     NSURL *url = [NSURL URLWithString:url_s];
     tlog([NSString stringWithFormat:@"deliver cb: %@", url_s]);
-
-    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
-        id sd = sc.delegate;
-        if (!sd) continue;
-        SEL s = NSSelectorFromString(@"_openURL:");
-        if ([sd respondsToSelector:s]) {
-            ((void(*)(id,SEL,id))objc_msgSend)(sd, s, url);
-            tlog(@"scene _openURL called");
-            return;
-        }
-    }
-    // fallback: system openURL original — iOS يرجع يفتح التطبيق نفسه
     SEL s2 = @selector(openURL:options:completionHandler:);
     ((void(*)(id,SEL,id,id,id))objc_msgSend)([UIApplication sharedApplication], s2, url, @{}, ^(BOOL ok){
         tlog([NSString stringWithFormat:@"system openURL cb ok=%d", ok]);
     });
-    tlog(@"fired system openURL cb");
 }
 
 static IMP o_openurl = NULL;
@@ -147,14 +133,13 @@ static NSDictionary *load_cached(void) {
     if ([cd isKindOfClass:[NSDictionary class]]) { g_cached = (NSDictionary *)cd; return g_cached; }
     return nil;
 }
-
 static id json_repl(id self, SEL _cmd, NSData *data, NSJSONReadingOptions opt, NSError **err) {
     id res = ((id(*)(id, SEL, id, NSInteger, id *))o_json)(self, _cmd, data, (NSInteger)opt, (id *)err);
     @try {
         if ([res isKindOfClass:[NSDictionary class]]) {
             NSDictionary *d = (NSDictionary *)res;
             if (d[@"srv_sig"] != nil || d[@"debname"] != nil || d[@"login_text"] != nil) {
-                tlog(@"json hit");
+                tlog(@"json hit -> substituted");
                 NSDictionary *cached = load_cached();
                 if (cached) return cached;
             }
@@ -163,9 +148,36 @@ static id json_repl(id self, SEL _cmd, NSData *data, NSJSONReadingOptions opt, N
     return res;
 }
 
+static IMP o_confirm = NULL, o_showErr = NULL, o_isCand = NULL;
+
+static void confirm_repl(id self, SEL _cmd) {
+    tlog(@"CONFIRM tapped");
+    if (o_confirm) ((void(*)(id,SEL))o_confirm)(self, _cmd);
+}
+static void showErr_repl(id self, SEL _cmd, id msg) {
+    @try { tlog([NSString stringWithFormat:@"SHOWERR: %@", msg]); } @catch(id e){}
+    if (o_showErr) ((void(*)(id,SEL,id))o_showErr)(self, _cmd, msg);
+}
+static BOOL isCand_repl(id self, SEL _cmd, id arg) {
+    tlog(@"isCandidateLocallyValid called -> YES");
+    return YES;
+}
+
+static void install_confirm_hooks(void) {
+    Class vc = objc_getClass("r8W4jQ");
+    if (!vc) { tlog(@"r8W4jQ missing"); return; }
+    Method m;
+    m = class_getInstanceMethod(vc, sel_registerName("confirmTapped"));
+    if (m && !o_confirm) { o_confirm = method_setImplementation(m, (IMP)confirm_repl); tlog(@"hook confirmTapped"); }
+    m = class_getInstanceMethod(vc, sel_registerName("showErrorMessage:"));
+    if (m && !o_showErr) { o_showErr = method_setImplementation(m, (IMP)showErr_repl); tlog(@"hook showErrorMessage"); }
+    m = class_getInstanceMethod(vc, sel_registerName("isCandidateLocallyValid:"));
+    if (m && !o_isCand) { o_isCand = method_setImplementation(m, (IMP)isCand_repl); tlog(@"hook isCandidateLocallyValid"); }
+}
+
 __attribute__((constructor)) static void init_dylib(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        tlog(@"ioszoonmenu v36 loaded");
+        tlog(@"ioszoonmenu v37 loaded");
         tlog([NSString stringWithFormat:@"scheme=%@", detect_scheme()]);
         struct rebinding r[] = { { "CCHmac", (void *)repl_CCHmac, (void **)&orig_CCHmac } };
         rebind_symbols(r, 1);
@@ -179,6 +191,7 @@ __attribute__((constructor)) static void init_dylib(void) {
             Method mo = class_getInstanceMethod(app, sel_registerName("openURL:options:completionHandler:"));
             if (mo) o_openurl = method_setImplementation(mo, (IMP)openurl_repl);
         }
+        install_confirm_hooks();
         tlog(@"hooks installed");
     });
 }
