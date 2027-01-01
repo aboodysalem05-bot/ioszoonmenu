@@ -25,7 +25,7 @@ static void tlog(NSString *s) {
 static void log_bt(const char *tag) {
     @try {
         NSArray *cs = [NSThread callStackSymbols];
-        NSUInteger lim = cs.count > 16 ? 16 : cs.count;
+        NSUInteger lim = cs.count > 12 ? 12 : cs.count;
         for (NSUInteger i = 0; i < lim; i++)
             tlog([NSString stringWithFormat:@"  %s[%lu] %@", tag, (unsigned long)i, cs[i]]);
     } @catch(id e) {}
@@ -315,11 +315,13 @@ static void swizzle_getters(const char *clsName) {
 static IMP o_confirm = NULL, o_showErr = NULL, o_isCand = NULL;
 static void confirm_repl(id self, SEL _cmd) { if (o_confirm) ((void(*)(id,SEL))o_confirm)(self, _cmd); }
 
+/* v48: showErrorMessage: ترجع فوراً — بدون عرض رسالة الخطأ */
 static void showErr_repl(id self, SEL _cmd, id msg) {
     @try {
-        tlog([NSString stringWithFormat:@"SHOWERR: %@", msg]);
+        tlog([NSString stringWithFormat:@"SHOWERR (suppressed): %@", msg]);
         log_bt("ERR");
     } @catch(id e) {}
+    (void)self; (void)_cmd; (void)msg;
 }
 
 static BOOL isCand_repl(id self, SEL _cmd, id arg) { (void)arg; return YES; }
@@ -348,49 +350,28 @@ static void install_license_hooks(void) {
     if (kc) { Method m = class_getInstanceMethod(kc, sel_registerName("stringForKey:")); if (m && !o_kc_str) o_kc_str = method_setImplementation(m, (IMP)kc_str_repl); }
 }
 
-/* v47: التقاط منو يطرد التطبيق (exit/abort/kill/raise) */
+/* v48: هوكات exit/abort — تطبع فقط ثم تنفّذ الأصل (لا تعلّق) */
 static void (*orig_exit)(int);
 static void repl_exit(int code) {
-    @try { tlog([NSString stringWithFormat:@"EXIT called code=%d", code]); log_bt("EXIT"); } @catch(id e) {}
-    while (1) sleep(1);
-}
-static void (*orig__exit)(int);
-static void repl__exit(int code) {
-    @try { tlog([NSString stringWithFormat:@"_EXIT called code=%d", code]); log_bt("EXIT"); } @catch(id e) {}
-    while (1) sleep(1);
+    @try { tlog([NSString stringWithFormat:@"EXIT code=%d", code]); log_bt("EXIT"); } @catch(id e) {}
+    if (orig_exit) orig_exit(code);
 }
 static void (*orig_abort)(void);
 static void repl_abort(void) {
-    @try { tlog(@"ABORT called"); log_bt("ABORT"); } @catch(id e) {}
-    while (1) sleep(1);
-}
-static int (*orig_kill)(pid_t, int);
-static int repl_kill(pid_t pid, int sig) {
-    if (pid == getpid()) {
-        @try { tlog([NSString stringWithFormat:@"KILL self sig=%d", sig]); log_bt("KILL"); } @catch(id e) {}
-        return 0;
-    }
-    return orig_kill ? orig_kill(pid, sig) : -1;
-}
-static int (*orig_raise)(int);
-static int repl_raise(int sig) {
-    @try { tlog([NSString stringWithFormat:@"RAISE sig=%d", sig]); log_bt("RAISE"); } @catch(id e) {}
-    return 0;
+    @try { tlog(@"ABORT"); log_bt("ABORT"); } @catch(id e) {}
+    if (orig_abort) orig_abort();
 }
 
 __attribute__((constructor)) static void init_dylib(void) {
     prepare_sigs();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        tlog(@"ioszoonmenu v47 loaded");
+        tlog(@"ioszoonmenu v48 loaded");
         struct rebinding r[] = {
             { "CCHmac", (void *)repl_CCHmac, (void **)&orig_CCHmac },
             { "exit", (void *)repl_exit, (void **)&orig_exit },
-            { "_exit", (void *)repl__exit, (void **)&orig__exit },
             { "abort", (void *)repl_abort, (void **)&orig_abort },
-            { "kill", (void *)repl_kill, (void **)&orig_kill },
-            { "raise", (void *)repl_raise, (void **)&orig_raise },
         };
-        rebind_symbols(r, 6);
+        rebind_symbols(r, 3);
         Class jc = objc_getClass("NSJSONSerialization");
         if (jc) { Method m = class_getClassMethod(jc, sel_registerName("JSONObjectWithData:options:error:")); if (m) o_json = method_setImplementation(m, (IMP)json_repl); }
         Class ns = objc_getClass("NSURLSession");
