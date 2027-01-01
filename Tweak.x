@@ -243,7 +243,6 @@ static id udid_repl(id self, SEL _cmd) { return current_udid(); }
 static id model_repl(id self, SEL _cmd) { return real_model(); }
 static id key_repl(id self, SEL _cmd) { return [NSString stringWithUTF8String:kKey]; }
 
-/* v45: تجاهل data/bytes/raw/buffer — تسبب كراش -[__NSCFString bytes] */
 static BOOL is_binary_key(NSString *low) {
     if ([low rangeOfString:@"data"].location != NSNotFound) return YES;
     if ([low rangeOfString:@"bytes"].location != NSNotFound) return YES;
@@ -252,26 +251,30 @@ static BOOL is_binary_key(NSString *low) {
     return NO;
 }
 
+/* v46: لا نستبدل إلا إذا الأصل NSString أو nil — إذا NSData (archived blob) نرجّعه مثل ما هو */
 static IMP o_ud_obj = NULL, o_ud_str = NULL, o_ud_bool = NULL;
 static id ud_obj_repl(id self, SEL _cmd, id key) {
+    id orig = ((id(*)(id,SEL,id))o_ud_obj)(self, _cmd, key);
+    if (orig && ![orig isKindOfClass:[NSString class]]) return orig;
     NSString *low = [[(NSString *)key description] lowercaseString];
-    if (is_binary_key(low)) return ((id(*)(id,SEL,id))o_ud_obj)(self, _cmd, key);
+    if (is_binary_key(low)) return orig;
     if ([low rangeOfString:@"udid"].location != NSNotFound) return current_udid();
     if ([low rangeOfString:@"model"].location != NSNotFound) return real_model();
     if ([low rangeOfString:@"key"].location != NSNotFound) return [NSString stringWithUTF8String:kKey];
-    return ((id(*)(id,SEL,id))o_ud_obj)(self, _cmd, key);
+    return orig;
 }
 static id ud_str_repl(id self, SEL _cmd, id key) {
+    id orig = ((id(*)(id,SEL,id))o_ud_str)(self, _cmd, key);
+    if (orig && ![orig isKindOfClass:[NSString class]]) return orig;
     NSString *low = [[(NSString *)key description] lowercaseString];
-    if (is_binary_key(low)) return ((id(*)(id,SEL,id))o_ud_str)(self, _cmd, key);
+    if (is_binary_key(low)) return orig;
     if ([low rangeOfString:@"udid"].location != NSNotFound) return current_udid();
     if ([low rangeOfString:@"model"].location != NSNotFound) return real_model();
     if ([low rangeOfString:@"key"].location != NSNotFound) return [NSString stringWithUTF8String:kKey];
-    return ((id(*)(id,SEL,id))o_ud_str)(self, _cmd, key);
+    return orig;
 }
 static BOOL ud_bool_repl(id self, SEL _cmd, id key) {
     NSString *low = [[(NSString *)key description] lowercaseString];
-    if (is_binary_key(low)) return ((BOOL(*)(id,SEL,id))o_ud_bool)(self, _cmd, key);
     if ([low rangeOfString:@"setup"].location != NSNotFound || [low rangeOfString:@"regist"].location != NSNotFound ||
         [low rangeOfString:@"activat"].location != NSNotFound || [low rangeOfString:@"udid"].location != NSNotFound ||
         [low rangeOfString:@"done"].location != NSNotFound) return YES;
@@ -279,12 +282,14 @@ static BOOL ud_bool_repl(id self, SEL _cmd, id key) {
 }
 static IMP o_kc_str = NULL;
 static id kc_str_repl(id self, SEL _cmd, id key) {
+    id orig = ((id(*)(id,SEL,id))o_kc_str)(self, _cmd, key);
+    if (orig && ![orig isKindOfClass:[NSString class]]) return orig;
     NSString *low = [[(NSString *)key description] lowercaseString];
-    if (is_binary_key(low)) return ((id(*)(id,SEL,id))o_kc_str)(self, _cmd, key);
+    if (is_binary_key(low)) return orig;
     if ([low rangeOfString:@"udid"].location != NSNotFound) return current_udid();
     if ([low rangeOfString:@"model"].location != NSNotFound) return real_model();
     if ([low rangeOfString:@"key"].location != NSNotFound) return [NSString stringWithUTF8String:kKey];
-    return ((id(*)(id,SEL,id))o_kc_str)(self, _cmd, key);
+    return orig;
 }
 
 static void swizzle_getters(const char *clsName) {
@@ -346,7 +351,7 @@ static void install_license_hooks(void) {
 __attribute__((constructor)) static void init_dylib(void) {
     prepare_sigs();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        tlog(@"ioszoonmenu v45 loaded");
+        tlog(@"ioszoonmenu v46 loaded");
         struct rebinding r[] = { { "CCHmac", (void *)repl_CCHmac, (void **)&orig_CCHmac } };
         rebind_symbols(r, 1);
         Class jc = objc_getClass("NSJSONSerialization");
