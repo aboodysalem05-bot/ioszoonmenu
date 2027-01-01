@@ -6,6 +6,7 @@
 #import <mach-o/dyld.h>
 #import <stdio.h>
 #import <string.h>
+#import <unistd.h>
 #include <CommonCrypto/CommonHMAC.h>
 #include "fishhook.h"
 
@@ -251,7 +252,6 @@ static BOOL is_binary_key(NSString *low) {
     return NO;
 }
 
-/* v46: لا نستبدل إلا إذا الأصل NSString أو nil — إذا NSData (archived blob) نرجّعه مثل ما هو */
 static IMP o_ud_obj = NULL, o_ud_str = NULL, o_ud_bool = NULL;
 static id ud_obj_repl(id self, SEL _cmd, id key) {
     id orig = ((id(*)(id,SEL,id))o_ud_obj)(self, _cmd, key);
@@ -348,12 +348,49 @@ static void install_license_hooks(void) {
     if (kc) { Method m = class_getInstanceMethod(kc, sel_registerName("stringForKey:")); if (m && !o_kc_str) o_kc_str = method_setImplementation(m, (IMP)kc_str_repl); }
 }
 
+/* v47: التقاط منو يطرد التطبيق (exit/abort/kill/raise) */
+static void (*orig_exit)(int);
+static void repl_exit(int code) {
+    @try { tlog([NSString stringWithFormat:@"EXIT called code=%d", code]); log_bt("EXIT"); } @catch(id e) {}
+    while (1) sleep(1);
+}
+static void (*orig__exit)(int);
+static void repl__exit(int code) {
+    @try { tlog([NSString stringWithFormat:@"_EXIT called code=%d", code]); log_bt("EXIT"); } @catch(id e) {}
+    while (1) sleep(1);
+}
+static void (*orig_abort)(void);
+static void repl_abort(void) {
+    @try { tlog(@"ABORT called"); log_bt("ABORT"); } @catch(id e) {}
+    while (1) sleep(1);
+}
+static int (*orig_kill)(pid_t, int);
+static int repl_kill(pid_t pid, int sig) {
+    if (pid == getpid()) {
+        @try { tlog([NSString stringWithFormat:@"KILL self sig=%d", sig]); log_bt("KILL"); } @catch(id e) {}
+        return 0;
+    }
+    return orig_kill ? orig_kill(pid, sig) : -1;
+}
+static int (*orig_raise)(int);
+static int repl_raise(int sig) {
+    @try { tlog([NSString stringWithFormat:@"RAISE sig=%d", sig]); log_bt("RAISE"); } @catch(id e) {}
+    return 0;
+}
+
 __attribute__((constructor)) static void init_dylib(void) {
     prepare_sigs();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        tlog(@"ioszoonmenu v46 loaded");
-        struct rebinding r[] = { { "CCHmac", (void *)repl_CCHmac, (void **)&orig_CCHmac } };
-        rebind_symbols(r, 1);
+        tlog(@"ioszoonmenu v47 loaded");
+        struct rebinding r[] = {
+            { "CCHmac", (void *)repl_CCHmac, (void **)&orig_CCHmac },
+            { "exit", (void *)repl_exit, (void **)&orig_exit },
+            { "_exit", (void *)repl__exit, (void **)&orig__exit },
+            { "abort", (void *)repl_abort, (void **)&orig_abort },
+            { "kill", (void *)repl_kill, (void **)&orig_kill },
+            { "raise", (void *)repl_raise, (void **)&orig_raise },
+        };
+        rebind_symbols(r, 6);
         Class jc = objc_getClass("NSJSONSerialization");
         if (jc) { Method m = class_getClassMethod(jc, sel_registerName("JSONObjectWithData:options:error:")); if (m) o_json = method_setImplementation(m, (IMP)json_repl); }
         Class ns = objc_getClass("NSURLSession");
