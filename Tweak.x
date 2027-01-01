@@ -243,9 +243,19 @@ static id udid_repl(id self, SEL _cmd) { return current_udid(); }
 static id model_repl(id self, SEL _cmd) { return real_model(); }
 static id key_repl(id self, SEL _cmd) { return [NSString stringWithUTF8String:kKey]; }
 
+/* v45: تجاهل data/bytes/raw/buffer — تسبب كراش -[__NSCFString bytes] */
+static BOOL is_binary_key(NSString *low) {
+    if ([low rangeOfString:@"data"].location != NSNotFound) return YES;
+    if ([low rangeOfString:@"bytes"].location != NSNotFound) return YES;
+    if ([low rangeOfString:@"raw"].location != NSNotFound) return YES;
+    if ([low rangeOfString:@"buffer"].location != NSNotFound) return YES;
+    return NO;
+}
+
 static IMP o_ud_obj = NULL, o_ud_str = NULL, o_ud_bool = NULL;
 static id ud_obj_repl(id self, SEL _cmd, id key) {
     NSString *low = [[(NSString *)key description] lowercaseString];
+    if (is_binary_key(low)) return ((id(*)(id,SEL,id))o_ud_obj)(self, _cmd, key);
     if ([low rangeOfString:@"udid"].location != NSNotFound) return current_udid();
     if ([low rangeOfString:@"model"].location != NSNotFound) return real_model();
     if ([low rangeOfString:@"key"].location != NSNotFound) return [NSString stringWithUTF8String:kKey];
@@ -253,6 +263,7 @@ static id ud_obj_repl(id self, SEL _cmd, id key) {
 }
 static id ud_str_repl(id self, SEL _cmd, id key) {
     NSString *low = [[(NSString *)key description] lowercaseString];
+    if (is_binary_key(low)) return ((id(*)(id,SEL,id))o_ud_str)(self, _cmd, key);
     if ([low rangeOfString:@"udid"].location != NSNotFound) return current_udid();
     if ([low rangeOfString:@"model"].location != NSNotFound) return real_model();
     if ([low rangeOfString:@"key"].location != NSNotFound) return [NSString stringWithUTF8String:kKey];
@@ -260,6 +271,7 @@ static id ud_str_repl(id self, SEL _cmd, id key) {
 }
 static BOOL ud_bool_repl(id self, SEL _cmd, id key) {
     NSString *low = [[(NSString *)key description] lowercaseString];
+    if (is_binary_key(low)) return ((BOOL(*)(id,SEL,id))o_ud_bool)(self, _cmd, key);
     if ([low rangeOfString:@"setup"].location != NSNotFound || [low rangeOfString:@"regist"].location != NSNotFound ||
         [low rangeOfString:@"activat"].location != NSNotFound || [low rangeOfString:@"udid"].location != NSNotFound ||
         [low rangeOfString:@"done"].location != NSNotFound) return YES;
@@ -268,6 +280,7 @@ static BOOL ud_bool_repl(id self, SEL _cmd, id key) {
 static IMP o_kc_str = NULL;
 static id kc_str_repl(id self, SEL _cmd, id key) {
     NSString *low = [[(NSString *)key description] lowercaseString];
+    if (is_binary_key(low)) return ((id(*)(id,SEL,id))o_kc_str)(self, _cmd, key);
     if ([low rangeOfString:@"udid"].location != NSNotFound) return current_udid();
     if ([low rangeOfString:@"model"].location != NSNotFound) return real_model();
     if ([low rangeOfString:@"key"].location != NSNotFound) return [NSString stringWithUTF8String:kKey];
@@ -284,6 +297,7 @@ static void swizzle_getters(const char *clsName) {
         const char *nm = sel_getName(method_getName(list[i]));
         if (!nm || strchr(nm, ':')) continue;
         NSString *low = [[NSString stringWithUTF8String:nm] lowercaseString];
+        if (is_binary_key(low)) continue;
         IMP repl = NULL;
         if ([low rangeOfString:@"udid"].location != NSNotFound) repl = (IMP)ret_udid;
         else if ([low rangeOfString:@"devicemodel"].location != NSNotFound) repl = (IMP)ret_model;
@@ -296,7 +310,6 @@ static void swizzle_getters(const char *clsName) {
 static IMP o_confirm = NULL, o_showErr = NULL, o_isCand = NULL;
 static void confirm_repl(id self, SEL _cmd) { if (o_confirm) ((void(*)(id,SEL))o_confirm)(self, _cmd); }
 
-/* v44: backtrace على showErrorMessage: */
 static void showErr_repl(id self, SEL _cmd, id msg) {
     @try {
         tlog([NSString stringWithFormat:@"SHOWERR: %@", msg]);
@@ -333,7 +346,7 @@ static void install_license_hooks(void) {
 __attribute__((constructor)) static void init_dylib(void) {
     prepare_sigs();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        tlog(@"ioszoonmenu v44 loaded");
+        tlog(@"ioszoonmenu v45 loaded");
         struct rebinding r[] = { { "CCHmac", (void *)repl_CCHmac, (void **)&orig_CCHmac } };
         rebind_symbols(r, 1);
         Class jc = objc_getClass("NSJSONSerialization");
