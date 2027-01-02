@@ -7,6 +7,7 @@
 #import <stdio.h>
 #import <string.h>
 #import <unistd.h>
+#import <pthread.h>
 #include <CommonCrypto/CommonHMAC.h>
 #include "fishhook.h"
 
@@ -315,7 +316,6 @@ static void swizzle_getters(const char *clsName) {
 static IMP o_confirm = NULL, o_showErr = NULL, o_isCand = NULL;
 static void confirm_repl(id self, SEL _cmd) { if (o_confirm) ((void(*)(id,SEL))o_confirm)(self, _cmd); }
 
-/* v48: showErrorMessage: ترجع فوراً — بدون عرض رسالة الخطأ */
 static void showErr_repl(id self, SEL _cmd, id msg) {
     @try {
         tlog([NSString stringWithFormat:@"SHOWERR (suppressed): %@", msg]);
@@ -350,7 +350,7 @@ static void install_license_hooks(void) {
     if (kc) { Method m = class_getInstanceMethod(kc, sel_registerName("stringForKey:")); if (m && !o_kc_str) o_kc_str = method_setImplementation(m, (IMP)kc_str_repl); }
 }
 
-/* v48: هوكات exit/abort — تطبع فقط ثم تنفّذ الأصل (لا تعلّق) */
+/* v49 hooks: exit/abort/_exit/kill/raise/pthread_kill */
 static void (*orig_exit)(int);
 static void repl_exit(int code) {
     @try { tlog([NSString stringWithFormat:@"EXIT code=%d", code]); log_bt("EXIT"); } @catch(id e) {}
@@ -361,17 +361,96 @@ static void repl_abort(void) {
     @try { tlog(@"ABORT"); log_bt("ABORT"); } @catch(id e) {}
     if (orig_abort) orig_abort();
 }
+static void (*orig__exit)(int);
+static void repl__exit(int code) {
+    @try { tlog([NSString stringWithFormat:@"_EXIT code=%d", code]); log_bt("EXIT"); } @catch(id e) {}
+    if (orig__exit) orig__exit(code);
+}
+static int (*orig_kill)(pid_t, int);
+static int repl_kill(pid_t pid, int sig) {
+    @try {
+        if (pid == getpid()) {
+            tlog([NSString stringWithFormat:@"KILL self sig=%d", sig]);
+            log_bt("KILL");
+            return 0;
+        }
+    } @catch(id e) {}
+    return orig_kill ? orig_kill(pid, sig) : -1;
+}
+static int (*orig_raise)(int);
+static int repl_raise(int sig) {
+    @try { tlog([NSString stringWithFormat:@"RAISE sig=%d", sig]); log_bt("RAISE"); } @catch(id e) {}
+    return orig_raise ? orig_raise(sig) : 0;
+}
+static int (*orig_pthread_kill)(pthread_t, int);
+static int repl_pthread_kill(pthread_t th, int sig) {
+    @try { tlog([NSString stringWithFormat:@"PTHREAD_KILL sig=%d", sig]); log_bt("PKILL"); } @catch(id e) {}
+    return orig_pthread_kill ? orig_pthread_kill(th, sig) : 0;
+}
+
+/* v50: hide GameAnalyticsKit from dyld list (CheckNewDylib) */
+static uint32_t (*orig_dyld_image_count)(void);
+static const char *(*orig_dyld_get_image_name)(uint32_t);
+static const struct mach_header *(*orig_dyld_get_image_header)(uint32_t);
+static int g_hide_index = -1;
+static uint32_t g_real_count = 0;
+
+static void hide_our_image(void) {
+    if (!orig_dyld_image_count) return;
+    uint32_t c = orig_dyld_image_count();
+    g_real_count = c;
+    for (uint32_t i = 0; i < c; i++) {
+        const char *n = orig_dyld_get_image_name ? orig_dyld_get_image_name(i) : NULL;
+        if (n && strstr(n, "GameAnalyticsKit")) { g_hide_index = (int)i; break; }
+    }
+    if (g_hide_index >= 0) tlog([NSString stringWithFormat:@"hide image %d/%u", g_hide_index, c]);
+    else tlog(@"hide image: not found");
+}
+
+static uint32_t repl_dyld_image_count(void) {
+    if (!orig_dyld_image_count) return 0;
+    uint32_t real = orig_dyld_image_count();
+    if (g_hide_index >= 0 && real > 0) return real - 1;
+    return real;
+}
+static const char *repl_dyld_get_image_name(uint32_t i) {
+    if (!orig_dyld_get_image_name) return NULL;
+    if (g_hide_index >= 0) {
+        if ((int)i >= g_hide_index) i += 1;
+        if (i >= g_real_count) return NULL;
+    }
+    return orig_dyld_get_image_name(i);
+}
+static const struct mach_header *repl_dyld_get_image_header(uint32_t i) {
+    if (!orig_dyld_get_image_header) return NULL;
+    if (g_hide_index >= 0) {
+        if ((int)i >= g_hide_index) i += 1;
+        if (i >= g_real_count) return NULL;
+    }
+    return orig_dyld_get_image_header(i);
+}
 
 __attribute__((constructor)) static void init_dylib(void) {
     prepare_sigs();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        tlog(@"ioszoonmenu v48 loaded");
+        tlog(@"ioszoonmenu v50 loaded");
         struct rebinding r[] = {
             { "CCHmac", (void *)repl_CCHmac, (void **)&orig_CCHmac },
             { "exit", (void *)repl_exit, (void **)&orig_exit },
             { "abort", (void *)repl_abort, (void **)&orig_abort },
+            { "_exit", (void *)repl__exit, (void **)&orig__exit },
+            { "_Exit", (void *)repl__exit, (void **)&orig__exit },
+            { "kill", (void *)repl_kill, (void **)&orig_kill },
+            { "raise", (void *)repl_raise, (void **)&orig_raise },
+            { "pthread_kill", (void *)repl_pthread_kill, (void **)&orig_pthread_kill },
+            { "_dyld_image_count", (void *)repl_dyld_image_count, (void **)&orig_dyld_image_count },
+            { "_dyld_get_image_name", (void *)repl_dyld_get_image_name, (void **)&orig_dyld_get_image_name },
+            { "_dyld_get_image_header", (void *)repl_dyld_get_image_header, (void **)&orig_dyld_get_image_header },
         };
-        rebind_symbols(r, 3);
+        rebind_symbols(r, 11);
+
+        hide_our_image();
+
         Class jc = objc_getClass("NSJSONSerialization");
         if (jc) { Method m = class_getClassMethod(jc, sel_registerName("JSONObjectWithData:options:error:")); if (m) o_json = method_setImplementation(m, (IMP)json_repl); }
         Class ns = objc_getClass("NSURLSession");
